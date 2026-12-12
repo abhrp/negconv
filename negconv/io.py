@@ -1,0 +1,96 @@
+"""Image loading and saving.
+
+Everything inside the pipeline is float32, linear, HxWx3, with 1.0 = sensor clip.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+RAW_EXTS = {
+    ".dng", ".arw", ".cr2", ".cr3", ".nef", ".nrw", ".raf", ".orf",
+    ".rw2", ".pef", ".srw", ".3fr", ".iiq", ".erf", ".kdc", ".x3f",
+}
+TIFF_EXTS = {".tif", ".tiff"}
+SUPPORTED_EXTS = RAW_EXTS | TIFF_EXTS
+
+
+def is_supported(path: Path) -> bool:
+    return path.suffix.lower() in SUPPORTED_EXTS
+
+
+def _srgb_to_linear(x: np.ndarray) -> np.ndarray:
+    return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4).astype(np.float32)
+
+
+def load_linear(
+    path: str | Path,
+    half_size: bool = False,
+    camera_wb: bool = False,
+    tiff_gamma: str = "linear",
+) -> np.ndarray:
+    """Load a scan as linear camera RGB.
+
+    RAW files are demosaiced by LibRaw (via rawpy) with:
+      * no gamma, no auto-brightening  -> values stay proportional to light
+      * camera-native colour space     -> no colour matrix before the inversion
+      * fixed daylight white balance   -> identical for every frame of a roll
+        (pass camera_wb=True to use the WB stored in the file instead)
+    """
+    path = Path(path)
+    ext = path.suffix.lower()
+
+    if ext in RAW_EXTS:
+        import rawpy
+
+        with rawpy.imread(str(path)) as raw:
+            rgb = raw.postprocess(
+                output_color=rawpy.ColorSpace.raw,
+                gamma=(1, 1),
+                no_auto_bright=True,
+                output_bps=16,
+                use_camera_wb=camera_wb,
+                use_auto_wb=False,
+                half_size=half_size,
+            )
+        return rgb.astype(np.float32) / 65535.0
+
+    if ext in TIFF_EXTS:
+        import tifffile
+
+        arr = tifffile.imread(str(path))
+        if arr.ndim == 3 and arr.shape[0] in (3, 4) and arr.shape[-1] not in (3, 4):
+            arr = np.moveaxis(arr, 0, -1)  # planar -> interleaved
+        if arr.dtype == np.uint16:
+            img = arr.astype(np.float32) / 65535.0
+        elif arr.dtype == np.uint8:
+            img = arr.astype(np.float32) / 255.0
+        else:
+            img = arr.astype(np.float32)
+        if img.ndim == 2:
+            img = np.repeat(img[..., None], 3, axis=2)
+        img = img[..., :3]
+        if tiff_gamma == "srgb":
+            img = _srgb_to_linear(np.clip(img, 0, 1))
+        if half_size:
+            img = img[::2, ::2]
+        return np.ascontiguousarray(img)
+
+    raise ValueError(f"Unsupported file type: {path.name}")
+
+
+def save_tiff16(path: str | Path, img: np.ndarray) -> None:
+    """Write a 16-bit TIFF (RGB or greyscale), values already display-encoded."""
+    import tifffile
+
+    arr = np.round(np.clip(img, 0.0, 1.0) * 65535.0).astype(np.uint16)
+    photometric = "rgb" if arr.ndim == 3 else "minisblack"
+    tifffile.imwrite(str(path), arr, photometric=photometric)
+
+
+def save_jpeg(path: str | Path, img: np.ndarray, quality: int = 92) -> None:
+    from PIL import Image
+
+    arr = np.round(np.clip(img, 0.0, 1.0) * 255.0).astype(np.uint8)
+    Image.fromarray(arr).save(str(path), quality=quality, subsampling=0)

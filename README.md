@@ -1,0 +1,130 @@
+# negconv
+
+Automatic film negative → positive conversion for **camera scans**. Point it at a
+folder of RAW files from one roll, tell it the film stock (and push/pull if any),
+and it writes finished 16-bit TIFFs.
+
+```bash
+pip install -e .                     # numpy, rawpy (LibRaw), tifffile, opencv, pillow
+negconv ~/scans/roll-042 -f portra400 -p 1 -c high -s sharp --jpeg
+```
+
+Status: working prototype, **tested on simulated negatives only** (see
+`tests/filmsim.py`). Expect to tune it on your own scans; the plan for that is at the end.
+
+---
+
+## Everyday use
+
+Put a `roll.json` next to the scans and just run `negconv <folder>`:
+
+```json
+{ "film": "hp5", "push": 2, "contrast": "high", "sharpness": "sharp" }
+```
+
+Command-line flags override `roll.json`, which overrides the film profile's defaults.
+
+| Setting | Values | What it does |
+|---|---|---|
+| `-f / --film` | `portra400`, `ektar100`, `gold200`, `hp5`, `trix400` … (`--list-films`) | Film profile. Omit it and colour vs B&W is detected from the film base. |
+| `-p / --push` | stops, e.g. `1`, `2`, `-1` (pull) | Adjusts exposure maths, the limit on stretching flat scenes, and grain-aware sharpening. |
+| `-c / --contrast` | `low` `normal` `high` or a number | Paper grade. Changing it does not change overall brightness. |
+| `-s / --sharpness` | `soft` `normal` `sharp` | Unsharp mask that ignores grain-level detail, or a soft diffusion glow. |
+| `--saturation` | multiplier, `1.0` = profile | |
+| `--warmth` | `-1` … `+1` | Cooler / warmer. |
+| `--exposure` | EV, e.g. `+0.5` | Brighter or darker than auto. |
+| `--frame-auto` | `0` … `1` (default `0.5`) | `0` prints every frame like the roll average (snow stays bright, night stays dark); `1` auto-exposes each frame by itself. |
+| `--balance` | `auto` `roll` `frame` | Colour balance from the whole roll (default when there are 3 or more frames) or per frame. |
+| `--base-from` | a RAW of blank film | Most accurate film-base colour (see below). |
+| `--no-crop` | | Keep the film border. |
+| `--preview` | | Half size, JPEG only: quick look at a whole roll. |
+
+Outputs go to `<folder>/positives/`, with `negconv_log.json` recording what was
+measured and decided for each frame.
+
+## Scanning so the automation works
+
+- **RAW, manual exposure, fixed white balance for the whole roll.** The software
+  measures the roll as a set; changing exposure between frames breaks that.
+- **Expose so the clear film base is about 1 stop below clipping.** Then light
+  through sprocket holes clips and is ignored automatically.
+- **Leave a little film border in the frame**, or shoot one frame of blank film
+  (the leader works) and pass it with `--base-from`.
+- **High-CRI (95+) light source.** Cheap LEDs make colour separation harder than any code can fix.
+
+## How it works
+
+```
+RAW ──LibRaw──► linear camera RGB
+  1 density     D = −log10(scan / film_base)     orange mask gone, film is linear in log units
+  2 alignment   A = (D − offset) / slope          per channel; neutral shadows + highlights → grey
+  3 normalise   x = (A − black) / range           0 = scene black, 1 = scene white
+  4 exposure    x ** g                            median tone lands on a fixed output brightness
+  5 paper       10^(−print_range·(1 − S(x)))      log exposure → print density → light
+  6 look        saturation, sharp/soft, crop      → 16-bit sRGB TIFF
+```
+
+A few design decisions are worth knowing about:
+
+- **Everything happens in density (log) space.** Film's response is a straight line there,
+  so removing the orange mask is a division and fixing colour crossover is a per-channel
+  scale + offset.
+- **The roll is measured as a whole (two passes).** Pass 1 measures every frame at half
+  size; medians across the roll give one film base and one colour balance. A frame
+  that really is blue (sky, dusk) stays blue instead of being "corrected" to grey. On a
+  simulated 5-frame roll this cut the colour error on grey patches about fourfold
+  (average channel spread 0.073 → 0.019) compared with balancing each frame alone.
+- **The colour balance anchors on whole pixels.** It takes the darkest and brightest 0.5 % of pixels
+  rather than a separate percentile per channel, so a red jumper can't define the red channel's white point.
+- **The paper model gives faithful tone.** With contrast `k = 0` the print reproduces scene tones
+  1:1; `normal` adds a gentle S-curve. On simulated rolls, correctly exposed frames land within
+  about 0.02–0.045 mean absolute error (on a 0–1 scale) of the original images.
+- **Push/pull matters less than you'd think.** Each negative's density range is measured,
+  so extra development contrast is compensated automatically. Push mainly changes the
+  exposure maths, flat-scene limits and sharpening (less, because pushed film has more grain).
+  Tests confirmed that heavier "push correction" made results *worse*.
+
+## Project layout
+
+```
+negconv/
+  io.py          load RAW/TIFF as linear float32, save TIFF/JPEG
+  analysis.py    film base, colour vs B&W, picture-area detection, density
+  pipeline.py    the stages above + two-pass roll processing
+  tone.py        paper curve, auto exposure, saturation, sharp/soft
+  profiles.py    film profiles + look → concrete numbers
+  profiles.json  the film stocks (edit, or add ~/.negconv/profiles.json)
+  cli.py         command line, roll.json handling
+tests/
+  filmsim.py     film + camera-scan simulator (characteristic curves, orange mask, push, sprocket holes)
+  test_pipeline.py
+```
+
+Run the tests with `pip install -e ".[dev]" && pytest -q`.
+
+Speed: a 29 MP frame takes about 5 s and 2.8 GB of RAM in pure numpy (plus RAW decoding).
+That is the main reason to write a C++ core.
+
+## Known limits
+
+- Profile numbers are hand-set starting points, not measurements.
+- Inversion runs in camera-native RGB with no colour matrix, so hues are close but not exact
+  until you calibrate (step 1 below).
+- No slide film (E-6), no dust/scratch removal, no rotation yet.
+- Per-frame balance (single frames, or `--balance frame`) can drift on scenes dominated
+  by one colour. Converting whole rolls avoids this.
+
+## Roadmap (and the learning path)
+
+1. **Calibrate (Python).** Shoot a ColorChecker on each stock you use, scan it, and fit a
+   3×3 matrix per stock in density space plus per-channel curves. Store them in
+   `profiles.json`. This is what turns "close" into "right".
+2. **Real-scan test set.** Keep 10–20 of your own scans with hand-corrected targets and score
+   every change against them, the same way `tests/` does with simulated scans.
+3. **C++ core.** Port `analysis.py`, `pipeline.render` and `tone.py` (LibRaw, OpenCV or Eigen,
+   LittleCMS for ICC output). Expose it to Python with pybind11 and keep the Python version as
+   the reference: the existing tests should pass against both, pixel for pixel within tolerance.
+4. **GUI.** Qt (C++) or PySide6: a roll grid, and per-frame overrides saved back to `roll.json`.
+   Previews use the half-size pass that already exists.
+5. **Extras.** Auto-rotation, dust removal (inpainting), reading DX edge codes to pick the
+   profile automatically.

@@ -1,0 +1,44 @@
+{
+  "_about": "Starting-point film profiles. Values are hand-set approximations, not measurements: calibrate them against your own scans (see README). Push/pull: because every negative's density range is measured, pushing needs only small tonal corrections; the bigger effects are on exposure maths, flat-scene limits and grain-aware sharpening. Units: gamma = slope of the film's characteristic curve; min_range = smallest green density range stretched to full contrast (stops flat scenes being over-stretched); contrast = added to the look's contrast; color_bias = per-channel nudge (R, G, B) after inversion, +R/-B is warmer.",
+
+  "_defaults": {
+    "name": "Generic",
+    "class": "color",
+    "gamma": 0.60,
+    "min_range": 0.75,
+    "contrast": 0.0,
+    "saturation": 1.0,
+    "color_bias": [0.0, 0.0, 0.0],
+    "neutralize": 0.0,
+    "push": {"gamma_per_stop": 0.15, "contrast_per_stop": -0.15, "lift_per_stop": 0.004, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.25},
+    "pull": {"gamma_per_stop": -0.12, "contrast_per_stop": 0.15, "lift_per_stop": 0.0, "neutralize_per_stop": 0.0, "sharpen_per_stop": 0.0},
+    "notes": ""
+  },
+
+  "generic-color": {"name": "Generic colour negative (C-41)"},
+  "generic-bw":    {"name": "Generic black & white", "class": "bw",
+                    "push": {"gamma_per_stop": 0.20, "contrast_per_stop": -0.15, "lift_per_stop": 0.004, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.2}},
+
+  "portra160":     {"name": "Kodak Portra 160", "gamma": 0.58, "contrast": -0.4, "saturation": 0.92, "color_bias": [0.004, 0.0, -0.004], "notes": "Low contrast, soft skin tones."},
+  "portra400":     {"name": "Kodak Portra 400", "gamma": 0.60, "contrast": -0.3, "saturation": 0.95, "color_bias": [0.005, 0.0, -0.005], "notes": "Pushes well to 800 and 1600."},
+  "portra800":     {"name": "Kodak Portra 800", "gamma": 0.62, "contrast": -0.1, "saturation": 1.0,  "color_bias": [0.006, 0.0, -0.004]},
+  "ektar100":      {"name": "Kodak Ektar 100", "gamma": 0.66, "min_range": 0.85, "contrast": 0.6, "saturation": 1.18, "notes": "High saturation; unforgiving of exposure errors."},
+  "gold200":       {"name": "Kodak Gold 200", "gamma": 0.62, "contrast": 0.2, "saturation": 1.08, "color_bias": [0.012, 0.004, -0.010], "notes": "Warm, yellow-leaning."},
+  "ultramax400":   {"name": "Kodak UltraMax 400", "gamma": 0.62, "contrast": 0.3, "saturation": 1.10, "color_bias": [0.008, 0.002, -0.008]},
+  "colorplus200":  {"name": "Kodak ColorPlus 200", "gamma": 0.62, "contrast": 0.2, "saturation": 1.05, "color_bias": [0.012, 0.002, -0.010]},
+  "fuji200":       {"name": "Fujifilm 200 / C200", "gamma": 0.62, "contrast": 0.2, "saturation": 1.04, "color_bias": [-0.004, 0.006, 0.0], "notes": "Slightly green-leaning shadows."},
+  "fuji400":       {"name": "Fujifilm 400", "gamma": 0.62, "contrast": 0.2, "saturation": 1.05, "color_bias": [-0.003, 0.005, 0.002]},
+  "cinestill800t": {"name": "CineStill 800T", "gamma": 0.62, "contrast": 0.1, "saturation": 1.02, "neutralize": 0.1, "notes": "Tungsten-balanced; looks blue in daylight unless you add warmth. Weak orange mask."},
+  "lomo400":       {"name": "Lomography Color 400", "gamma": 0.64, "contrast": 0.4, "saturation": 1.12, "color_bias": [0.006, 0.0, -0.004]},
+
+  "hp5":           {"name": "Ilford HP5 Plus", "class": "bw", "gamma": 0.60, "contrast": 0.0,
+                    "push": {"gamma_per_stop": 0.20, "contrast_per_stop": -0.15, "lift_per_stop": 0.004, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.2},
+                    "notes": "Classic push film (800-3200)."},
+  "fp4":           {"name": "Ilford FP4 Plus", "class": "bw", "gamma": 0.62, "contrast": 0.2},
+  "delta3200":     {"name": "Ilford Delta 3200", "class": "bw", "gamma": 0.58, "contrast": -0.2,
+                    "push": {"gamma_per_stop": 0.18, "contrast_per_stop": -0.15, "lift_per_stop": 0.005, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.3}},
+  "trix400":       {"name": "Kodak Tri-X 400", "class": "bw", "gamma": 0.62, "contrast": 0.4,
+                    "push": {"gamma_per_stop": 0.20, "contrast_per_stop": -0.15, "lift_per_stop": 0.004, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.2}},
+  "tmax400":       {"name": "Kodak T-Max 400", "class": "bw", "gamma": 0.62, "contrast": 0.2},
+  "kentmere400":   {"name": "Kentmere 400", "class": "bw", "gamma": 0.60, "contrast": 0.2}
+}

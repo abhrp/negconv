@@ -1,0 +1,135 @@
+"""A small film + camera-scan simulator, so the converter can be tested without real scans.
+
+scene (linear light) -> film characteristic curves (per-channel gamma, toe,
+orange mask, push = more gamma + fog) -> transmittance -> camera on a
+light table (film strip, rebate, sprocket holes, neighbouring frames, black
+film holder) -> noisy linear 16-bit "scan".
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+# X-Rite ColorChecker Classic, approximate sRGB values (row-major, 4 x 6).
+CHECKER_SRGB = np.array([
+    [115, 82, 68], [194, 150, 130], [98, 122, 157], [87, 108, 67], [133, 128, 177], [103, 189, 170],
+    [214, 126, 44], [80, 91, 166], [193, 90, 99], [94, 60, 108], [157, 188, 64], [224, 163, 46],
+    [56, 61, 150], [70, 148, 73], [175, 54, 60], [231, 199, 31], [187, 86, 149], [8, 133, 161],
+    [243, 243, 242], [200, 200, 200], [160, 160, 160], [122, 122, 121], [85, 85, 85], [52, 52, 52],
+], dtype=np.float32) / 255.0
+GRAY_PATCHES = list(range(18, 24))  # white ... black
+
+
+def srgb_to_linear(x):
+    x = np.asarray(x, dtype=np.float32)
+    return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4).astype(np.float32)
+
+
+@dataclass
+class Stock:
+    color: bool = True
+    base: tuple = (0.22, 0.58, 0.92)     # base + fog density per channel (orange mask)
+    gamma: tuple = (0.64, 0.60, 0.55)    # slightly different per channel = crossover
+    toe_shift: tuple = (0.0, 0.04, 0.08)  # toe position differs per channel too
+
+
+COLOR_NEG = Stock()
+BW_NEG = Stock(color=False, base=(0.28, 0.28, 0.28), gamma=(0.6, 0.6, 0.6), toe_shift=(0, 0, 0))
+
+
+def scene_from_photo(photo_u8: np.ndarray | None, h: int, w: int, tint=(1, 1, 1), checker=True):
+    """Linear scene radiance with an optional ColorChecker pasted in. Returns (scene, patch_boxes)."""
+    import cv2
+
+    if photo_u8 is None:
+        yy = np.linspace(0, 1, h, dtype=np.float32)[:, None, None]
+        xx = np.linspace(0, 1, w, dtype=np.float32)[None, :, None]
+        scene = 0.05 + 0.6 * (1 - yy) * np.ones((1, 1, 3), np.float32) + 0.1 * xx
+    else:
+        scene = srgb_to_linear(cv2.resize(photo_u8, (w, h), interpolation=cv2.INTER_CUBIC) / 255.0)
+    scene = scene * np.array(tint, dtype=np.float32)
+    boxes = []
+    if checker:
+        ps = int(min(h, w) * 0.075)
+        gap = ps // 5
+        y0, x0 = int(h * 0.55), int(w * 0.04)
+        lin = srgb_to_linear(CHECKER_SRGB)
+        for i in range(24):
+            r, c = divmod(i, 6)
+            ys, xs = y0 + r * (ps + gap), x0 + c * (ps + gap)
+            scene[ys:ys + ps, xs:xs + ps] = lin[i]
+            boxes.append((ys, ys + ps, xs, xs + ps))
+    return scene.astype(np.float32), boxes
+
+
+def film_base(stock: Stock, push: float = 0.0) -> np.ndarray:
+    """Density of unexposed (but developed) film: base + fog. Pushing adds fog."""
+    return np.array(stock.base, np.float32) + 0.04 * max(push, 0)
+
+
+def expose(scene: np.ndarray, stock: Stock, ev: float = 0.0, push: float = 0.0) -> np.ndarray:
+    """Scene light -> negative density (H, W, 3)."""
+    if not stock.color:
+        lum = scene @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+        scene = np.repeat(lum[..., None], 3, axis=2)
+    e = np.maximum(scene * (2.0 ** ev), 1e-6)
+    logE = np.log10(e)
+    gamma = np.array(stock.gamma, np.float32) * (1 + 0.25 * push)
+    base = film_base(stock, push)
+    toe = np.log10(0.18) - 1.5 + np.array(stock.toe_shift, np.float32)
+    s = 3.0
+    u = s * (logE - toe)
+    softplus = np.where(u > 20, u, np.log1p(np.exp(np.minimum(u, 20)))) / s
+    return (base + gamma * softplus).astype(np.float32)
+
+
+def scan(
+    density: np.ndarray,
+    base_d: np.ndarray,
+    rng: np.random.Generator | None = None,
+    neighbour: np.ndarray | None = None,
+    brightest_base: float = 0.7,
+) -> tuple[np.ndarray, tuple[int, int, int, int], np.ndarray]:
+    """Place the frame on a film strip in a holder and 'photograph' it.
+
+    Returns (scan, frame_box_px, true_base_camera_rgb).
+    """
+    rng = rng or np.random.default_rng(0)
+    h, w = density.shape[:2]
+    H, W = int(h * 1.5), int(w * 1.25)
+    strip_top, strip_bot = int(h * 0.09), H - int(h * 0.09)
+    fy0 = (H - h) // 2
+    fx0 = (W - w) // 2
+
+    # density canvas: carrier = very dense, strip = base, frame inside
+    D = np.full((H, W, 3), 4.0, np.float32)
+    D[strip_top:strip_bot] = base_d
+    D[fy0:fy0 + h, fx0:fx0 + w] = density
+    # slivers of neighbouring frames left and right
+    gap = int(w * 0.03)
+    nb = neighbour if neighbour is not None else density[:, ::-1]
+    left_w = fx0 - gap
+    if left_w > 0:
+        D[fy0:fy0 + h, :left_w] = nb[:, -left_w:]
+        D[fy0:fy0 + h, W - left_w:] = nb[:, :left_w]
+    # sprocket holes (no film -> density 0)
+    hole_h, hole_w = int(h * 0.05), int(w * 0.025)
+    for x in range(int(w * 0.02), W - hole_w, int(w * 0.065)):
+        for y in (strip_top + int(h * 0.02), strip_bot - int(h * 0.02) - hole_h):
+            D[y:y + hole_h, x:x + hole_w] = 0.0
+
+    t = 10.0 ** (-D)
+    scale = brightest_base / (10.0 ** (-base_d)).max()
+    img = t * scale
+    img += rng.normal(0, 1, img.shape).astype(np.float32) * (0.0015 * np.sqrt(np.maximum(img, 0)) + 0.0003)
+    img = np.clip(img, 0, 1)
+    img = np.round(img * 65535) / 65535
+    true_base = (10.0 ** (-base_d)) * scale
+    return img.astype(np.float32), (fy0, fy0 + h, fx0, fx0 + w), true_base.astype(np.float32)
+
+
+def write_scan(path, img):
+    import tifffile
+
+    tifffile.imwrite(str(path), np.round(np.clip(img, 0, 1) * 65535).astype(np.uint16), photometric="rgb")

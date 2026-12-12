@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "negconv"
+version = "0.1.0"
+description = "Automatic film negative to positive conversion for camera scans"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "rawpy>=0.19",
+    "tifffile>=2023.1",
+    "opencv-python-headless>=4.8",
+    "pillow>=10",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "scikit-image>=0.21"]
+
+[project.scripts]
+negconv = "negconv.cli:main"
+
+[tool.setuptools]
+packages = ["negconv"]
+
+[tool.setuptools.package-data]
+negconv = ["profiles.json"]
