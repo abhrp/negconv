@@ -39,15 +39,23 @@ Command-line flags override `roll.json`, which overrides the film profile's defa
 | `--no-crop` | | Keep the film border. |
 | `--preview` | | Half size, JPEG only: quick look at a whole roll. |
 
-Outputs go to `<folder>/positives/`, with `negconv_log.json` recording what was
-measured and decided for each frame.
+Outputs go to `<folder>/positives/`. Two more files are written there:
+
+- `frames_check.jpg` is a contact sheet of every scan with its crop drawn on it. Green means the crop
+  was detected; orange means it was taken from the rest of the roll because detection disagreed.
+  Look at this first if a crop seems wrong.
+- `negconv_log.json` records what was measured and decided for each frame, including the crop
+  source and how much of the picture was clipped in the scan.
 
 ## Scanning so the automation works
 
 - **RAW, manual exposure, fixed white balance for the whole roll.** The software
   measures the roll as a set; changing exposure between frames breaks that.
-- **Expose so the clear film base is about 1 stop below clipping.** Then light
-  through sprocket holes clips and is ignored automatically.
+- **Expose so the clear film base is about 1 stop below clipping.** Check the camera's
+  histogram or highlight warning on the clear border between frames: it must not clip.
+  Light through sprocket holes may clip; that is ignored. If the clear film itself is clipped,
+  the base can't be measured. negconv notices, uses the clip level instead and says so in the
+  log, but the thinnest shadows (pushed or under-exposed film especially) print as flat black.
 - **Leave a little film border in the frame**, or shoot one frame of blank film
   (the leader works) and pass it with `--base-from`.
 - **High-CRI (95+) light source.** Cheap LEDs make colour separation harder than any code can fix.
@@ -66,6 +74,12 @@ RAW ──LibRaw──► linear camera RGB
 
 A few design decisions are worth knowing about:
 
+- **Crops come from the clear film border.** Every frame is surrounded by clear film (the gap
+  between frames, the rebate or the holder opening). Walking outwards from the centre, the first
+  rows and columns that are clear almost all the way along are the border. A scene's shadows can be
+  as thin as clear film, so pixel density alone can't separate picture from border. A whole line
+  of clear film can, and so can the roll: every frame in a holder has the same size, so a frame
+  whose crop disagrees with the rest is snapped to the roll's frame.
 - **Everything happens in density (log) space.** Film's response is a straight line there,
   so removing the orange mask is a division and fixing colour crossover is a per-channel
   scale + offset.

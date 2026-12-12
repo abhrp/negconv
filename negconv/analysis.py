@@ -19,6 +19,17 @@ class BaseEstimate:
     fraction: float            # share of sampled pixels that looked like base
     method: str
     notes: list[str] = field(default_factory=list)
+    clipped: float = 0.0       # share of sampled pixels at sensor maximum (any channel)
+
+
+@dataclass
+class FrameDetection:
+    box: tuple[float, float, float, float]       # top, bottom, left, right as fractions
+    edges_found: tuple[bool, bool, bool, bool]   # was a clear film border found on that side?
+
+    @property
+    def reliable(self) -> bool:
+        return all(self.edges_found)
 
 
 def _sample(img: np.ndarray, step: int = SAMPLE_STEP) -> np.ndarray:
@@ -34,7 +45,9 @@ def estimate_base(img: np.ndarray) -> BaseEstimate:
     picked over it because the base is orange and the light is neutral.
     """
     px = _sample(img)
-    ok = (px.max(axis=1) < CLIP) & (px.mean(axis=1) > DARK)
+    is_clipped = px.max(axis=1) >= CLIP
+    clipped = float(is_clipped.mean())
+    ok = ~is_clipped & (px.mean(axis=1) > DARK)
     px = px[ok]
     notes: list[str] = []
     if len(px) < 100:
@@ -61,7 +74,7 @@ def estimate_base(img: np.ndarray) -> BaseEstimate:
         # Fallback: brightest 0.5 % of usable pixels.
         sel = log_y >= np.percentile(log_y, 99.5)
         notes.append("no clear base plateau; used brightest 0.5% of pixels")
-        return BaseEstimate(np.median(px[sel], axis=0), float(sel.mean()), "brightest", notes)
+        return BaseEstimate(np.median(px[sel], axis=0), float(sel.mean()), "brightest", notes, clipped)
 
     peaks.sort(key=lambda p: -p[0])  # brightest first
     # Merge peaks that are within 0.2 stops (one noisy plateau).
@@ -81,7 +94,7 @@ def estimate_base(img: np.ndarray) -> BaseEstimate:
             "film base area is small; include some rebate in your scans "
             "or use --base-from with a shot of blank film"
         )
-    return BaseEstimate(chosen[2].astype(np.float32), float(chosen[1]), "plateau", notes)
+    return BaseEstimate(chosen[2].astype(np.float32), float(chosen[1]), "plateau", notes, clipped)
 
 
 def base_from_blank(img: np.ndarray) -> BaseEstimate:
@@ -96,9 +109,15 @@ def base_from_blank(img: np.ndarray) -> BaseEstimate:
 
 
 def is_orange(rgb: np.ndarray) -> bool:
-    """Colour-negative base: strongly orange (blue far below red)."""
+    """Colour-negative base: strongly orange (blue far below red, green well below red).
+
+    A B&W base under a warm scanning light can reach b/r ~0.65, g/r ~0.8 with the
+    fixed daylight white balance, so the limits sit well below that. A real orange
+    mask is around b/r 0.2-0.4, g/r 0.4-0.6.
+    """
     r, g, b = (float(v) for v in rgb)
-    return b / max(r, 1e-9) < 0.7 and r > g > b
+    r = max(r, 1e-9)
+    return b / r < 0.5 and g / r < 0.75 and r > g > b
 
 
 def classify_film(base_rgb: np.ndarray) -> str:
@@ -119,40 +138,98 @@ def to_density(img: np.ndarray, base_rgb: np.ndarray) -> np.ndarray:
     return d
 
 
-def detect_frame(density: np.ndarray, inset: float = 0.015) -> tuple[float, float, float, float]:
-    """Find the picture area, returned as fractions (top, bottom, left, right).
+def clipped_mask(img: np.ndarray) -> np.ndarray:
+    """Pixels at sensor maximum in any channel."""
+    return img.max(axis=2) >= CLIP
 
-    Picture pixels are denser than the base (rebate ~0) but not as dense as the
-    black film holder (> ~2.8). Rows/columns where most pixels look like
-    picture form the frame.
+
+FALLBACK_BOX = (0.05, 0.95, 0.05, 0.95)
+
+
+def find_frame(img: np.ndarray, base_rgb: np.ndarray) -> FrameDetection:
+    """Picture area of a linear scan, robust to scans where the clear film is clipped.
+
+    Two readings of "clear film" are tried: near the measured base density, and
+    near the sensor maximum. When the film border is clipped in the scan, the
+    measured "base" is really a bright patch of picture, and the first reading
+    would also mark thin shadows as border. The reading that finds more border
+    sides wins; on a tie, the larger box (thin shadows only ever shrink it).
     """
-    d = density[::SAMPLE_STEP, ::SAMPLE_STEP].mean(axis=2)
-    pic = (d > 0.08) & (d < 2.8)
-    h, w = pic.shape
+    small = np.ascontiguousarray(img[::SAMPLE_STEP, ::SAMPLE_STEP])
+    clipped = clipped_mask(small)
+    candidates = [detect_frame(to_density(small, base_rgb), clipped, step=1)]
+    if clipped.mean() > 0.02:
+        ones = np.ones(3, dtype=np.float32)
+        candidates.append(detect_frame(to_density(small, ones), clipped, step=1))
 
-    def longest_run(profile: np.ndarray) -> tuple[int, int]:
-        k = max(3, len(profile) // 100)
-        prof = np.convolve(profile, np.ones(k) / k, mode="same")
-        on = prof > 0.5 * prof.max()
-        best, start, cur = (0, len(prof)), None, 0
-        best_len = 0
-        for i, v in enumerate(np.append(on, False)):
-            if v and start is None:
-                start = i
-            elif not v and start is not None:
-                if i - start > best_len:
-                    best_len, best = i - start, (start, i)
-                start = None
-        return best
+    def score(det: FrameDetection):
+        t, b, l, r = det.box
+        return (sum(det.edges_found), (b - t) * (r - l))
 
-    x0, x1 = longest_run(pic.mean(axis=0))
-    y0, y1 = longest_run(pic[:, x0:x1].mean(axis=1))
+    return max(candidates, key=score)
+
+
+def detect_frame(
+    density: np.ndarray,
+    clipped: np.ndarray | None = None,
+    inset: float = 0.01,
+    t_clear: float = 0.04,
+    line_frac: float = 0.97,
+    step: int = SAMPLE_STEP,
+) -> FrameDetection:
+    """Find the picture area by locating the clear film border around it.
+
+    Every frame is surrounded by clear film: the gap to the next frame and the
+    rebate (or the opening of the film holder). Clear film is as thin as the
+    film gets, so it is either within `t_clear` of the base density or clipped
+    in the scan. A *line* (row or column) of the border is clear almost
+    everywhere along it, which a line through a picture practically never is,
+    even when the scene has large shadow areas as thin as the base.
+
+    So, for each side: start at the centre of the scan and walk outwards; the
+    first run of lines that are >= `line_frac` clear (measured over the middle
+    half, away from the corners) is the border. No border on a side means the
+    picture runs to the edge of the scan there.
+
+    The result says which sides found a border, so a roll can override frames
+    where detection was unsure (see pipeline.reconcile_frames).
+    """
+    d = density[::step, ::step].mean(axis=2)
+    clear = d < t_clear
+    if clipped is not None:
+        clear |= clipped[::step, ::step]
+    h, w = clear.shape
+    col_f = clear[int(h * 0.25): int(h * 0.75)].mean(axis=0)
+    row_f = clear[:, int(w * 0.25): int(w * 0.75)].mean(axis=1)
+
+    def walk(frac: np.ndarray, direction: int) -> int | None:
+        """Index of the first border line met walking from the centre, or None."""
+        min_run = max(2, int(round(0.004 * len(frac))))  # border is >= 0.4 % thick
+        i, run = len(frac) // 2, 0
+        while 0 <= i < len(frac):
+            if frac[i] >= line_frac:
+                run += 1
+                if run >= min_run:
+                    return i - direction * (run - 1)
+            else:
+                run = 0
+            i += direction
+        return None
+
+    left, right = walk(col_f, -1), walk(col_f, +1)
+    top, bottom = walk(row_f, -1), walk(row_f, +1)
+    found = (top is not None, bottom is not None, left is not None, right is not None)
+    y0 = top + 1 if top is not None else 0
+    y1 = bottom if bottom is not None else h
+    x0 = left + 1 if left is not None else 0
+    x1 = right if right is not None else w
+
     if (x1 - x0) < 0.3 * w or (y1 - y0) < 0.3 * h:
-        return (0.05, 0.95, 0.05, 0.95)  # detection failed: use centre 90 %
+        # Blank frame, or a scene that is clear film right through the middle.
+        return FrameDetection(FALLBACK_BOX, (False, False, False, False))
 
-    top, bottom = y0 / h + inset, y1 / h - inset
-    left, right = x0 / w + inset, x1 / w - inset
-    return (float(top), float(bottom), float(left), float(right))
+    box = (y0 / h + inset, y1 / h - inset, x0 / w + inset, x1 / w - inset)
+    return FrameDetection(tuple(float(v) for v in box), found)
 
 
 def box_slice(shape: tuple[int, ...], box: tuple[float, float, float, float]):

@@ -90,13 +90,23 @@ def scan(
     rng: np.random.Generator | None = None,
     neighbour: np.ndarray | None = None,
     brightest_base: float = 0.7,
+    layout: str = "strip",
 ) -> tuple[np.ndarray, tuple[int, int, int, int], np.ndarray]:
-    """Place the frame on a film strip in a holder and 'photograph' it.
+    """Place the frame on a light table and 'photograph' it.
+
+    layout="strip":  whole film strip visible: rebate with sprocket holes,
+                     slivers of the neighbouring frames, black surround.
+    layout="holder": a masking film holder: only a thin ring of clear film
+                     around the frame, then the holder, which is dark but not
+                     black (some light gets round it) and has some texture.
+    brightest_base > 1 over-exposes the scan so the clear film clips.
 
     Returns (scan, frame_box_px, true_base_camera_rgb).
     """
     rng = rng or np.random.default_rng(0)
     h, w = density.shape[:2]
+    if layout == "holder":
+        return _scan_holder(density, base_d, rng, brightest_base)
     H, W = int(h * 1.5), int(w * 1.25)
     strip_top, strip_bot = int(h * 0.09), H - int(h * 0.09)
     fy0 = (H - h) // 2
@@ -127,6 +137,31 @@ def scan(
     img = np.round(img * 65535) / 65535
     true_base = (10.0 ** (-base_d)) * scale
     return img.astype(np.float32), (fy0, fy0 + h, fx0, fx0 + w), true_base.astype(np.float32)
+
+
+def _expose_camera(D, base_d, rng, brightest_base):
+    t = 10.0 ** (-D)
+    scale = brightest_base / (10.0 ** (-base_d)).max()
+    img = t * scale
+    img += rng.normal(0, 1, img.shape).astype(np.float32) * (0.0015 * np.sqrt(np.maximum(img, 0)) + 0.0003)
+    img = np.round(np.clip(img, 0, 1) * 65535) / 65535
+    return img.astype(np.float32), ((10.0 ** (-base_d)) * scale).astype(np.float32)
+
+
+def _scan_holder(density, base_d, rng, brightest_base):
+    import cv2
+
+    h, w = density.shape[:2]
+    H, W = int(h * 1.35), int(w * 1.25)
+    fy0, fx0 = (H - h) // 2, (W - w) // 2
+    ring = int(0.02 * w)
+    texture = cv2.resize(rng.normal(0, 1, (H // 40 + 1, W // 40 + 1)).astype(np.float32), (W, H),
+                         interpolation=cv2.INTER_CUBIC)
+    D = (1.9 + 0.25 * texture)[..., None] * np.ones((1, 1, 3), np.float32)
+    D[fy0 - ring: fy0 + h + ring, fx0 - ring: fx0 + w + ring] = base_d
+    D[fy0: fy0 + h, fx0: fx0 + w] = density
+    img, true_base = _expose_camera(D, base_d, rng, brightest_base)
+    return img, (fy0, fy0 + h, fx0, fx0 + w), true_base
 
 
 def write_scan(path, img):

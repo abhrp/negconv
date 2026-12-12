@@ -70,7 +70,7 @@ def test_base_estimate_and_film_class():
 def test_frame_detection_finds_the_picture():
     img, fbox, _, _ = _scan(PHOTOS[2]())
     d = an.to_density(img, an.estimate_base(img).rgb)
-    t, b, l, r = an.detect_frame(d)
+    t, b, l, r = an.detect_frame(d).box
     h, w = img.shape[:2]
     true = (fbox[0] / h, fbox[1] / h, fbox[2] / w, fbox[3] / w)
     # inside the true frame, and not more than 3 % short on any side
@@ -80,17 +80,90 @@ def test_frame_detection_finds_the_picture():
     assert true[3] - 0.03 <= r <= true[3]
 
 
+def _holder_roll(folder: Path, brightest_base: float = 1.15):
+    """Pushed B&W in a masking holder, over-exposed so the clear film clips.
+
+    The layout that produced half-frame crops on a real Tri-X roll. Frames:
+      1  deep shadow (thin, but denser than clear film) across the left 30 %
+      2  normal
+      3  pure black (zone 0: as thin as clear film) across the left 22 %
+      4  normal
+      5  blank
+    Frames 1, 2, 4 must be found on their own; 3 and 5 can only come from the roll.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    dark = {0: (0.30, 0.008), 2: (0.22, 0.0005)}
+    for i in range(5):
+        scene, _ = fs.scene_from_photo(PHOTOS[i % 3](), H, W, checker=False)
+        if i in dark:
+            width, value = dark[i]
+            scene[int(0.03 * H): int(0.97 * H), : int(width * W)] = value
+        if i == 4:
+            scene[:] = 0.0
+        img, fbox, _ = fs.scan(fs.expose(scene, fs.BW_NEG, ev=-1.0, push=1.0), fs.film_base(fs.BW_NEG, 1.0),
+                               rng=np.random.default_rng(i), brightest_base=brightest_base, layout="holder")
+        fs.write_scan(folder / f"frame{i + 1:02d}.tif", img)
+    h, w = img.shape[:2]
+    return (fbox[0] / h, fbox[1] / h, fbox[2] / w, fbox[3] / w)
+
+
+def _box_ok(box, true, tol=0.03):
+    t, b, l, r = box
+    return (true[0] <= t <= true[0] + tol and true[1] - tol <= b <= true[1]
+            and true[2] <= l <= true[2] + tol and true[3] - tol <= r <= true[3])
+
+
+def test_frame_detection_with_clipped_border_and_black_shadows(tmp_path):
+    true = _holder_roll(tmp_path / "roll")
+    files = sorted((tmp_path / "roll").glob("*.tif"))
+    for f in (files[0], files[1], files[3]):
+        img = tifffile.imread(f).astype(np.float32) / 65535.0
+        det = an.find_frame(img, an.estimate_base(img).rgb)
+        assert det.reliable and _box_ok(det.box, true), (f.name, det)
+
+
+def test_roll_fixes_crops_and_handles_clipped_base(tmp_path):
+    true = _holder_roll(tmp_path / "roll")
+    reports = pl.convert_roll(sorted((tmp_path / "roll").glob("*.tif")), tmp_path / "out",
+                              pl.Settings(film="trix400", push=1), log=lambda s: None)
+    for rep in reports:
+        assert _box_ok(rep.box, true), (rep.file, rep.box, true)
+        assert rep.base_method == "clipped"
+        assert any("clipped in the scans" in n for n in rep.notes)
+    assert [r.box_source for r in reports] == ["detected", "detected", "roll", "detected", "roll"]
+    assert (tmp_path / "out" / "frames_check.jpg").is_file()
+
+
+def test_reconcile_snaps_outliers_to_the_roll():
+    good = an.FrameDetection((0.10, 0.82, 0.14, 0.86), (True,) * 4)
+    half = an.FrameDetection((0.10, 0.82, 0.48, 0.86), (True,) * 4)       # left edge wrong
+    shifted = an.FrameDetection((0.12, 0.84, 0.16, 0.88), (True,) * 4)    # whole frame moved 2 %
+    blank = an.FrameDetection(an.FALLBACK_BOX, (False,) * 4)
+    boxes, src = pl.reconcile_frames([good, good, half, shifted, blank, good])
+    assert src == ["detected", "detected", "roll", "detected", "roll", "detected"]
+    assert np.allclose(boxes[2], (0.10, 0.82, 0.14, 0.86))  # kept its good right edge, roll width
+    assert np.allclose(boxes[3], shifted.box)               # same size, so it stays where it is
+    assert np.allclose(boxes[4], good.box)                  # nothing trustworthy: roll position
+
+
 # ----------------------------------------------------------------------------- tone
 
 def test_greys_come_out_neutral_and_in_order(tmp_path):
-    fbox, boxes = _write_roll(tmp_path / "roll")
-    pl.convert_roll(sorted((tmp_path / "roll").glob("*.tif")), tmp_path / "out",
+    """Six varied frames (incl. a night sky) as a roll: the chart's greys must be neutral."""
+    folder = tmp_path / "roll"
+    folder.mkdir()
+    photos = PHOTOS + [skimage_data.immunohistochemistry, skimage_data.hubble_deep_field, lambda: None]
+    for i, photo in enumerate(photos):
+        img, fbox, _, b = _scan(photo(), checker=(i == 0), seed=i)
+        if i == 0:
+            boxes = b
+        fs.write_scan(folder / f"frame{i + 1:02d}.tif", img)
+    pl.convert_roll(sorted(folder.glob("*.tif")), tmp_path / "out",
                     pl.Settings(film="generic-color", crop=False), log=lambda s: None)
     out = tifffile.imread(tmp_path / "out" / "frame01_pos.tif") / 65535.0
     greys = _patch_means(out, fbox, boxes, fs.GRAY_PATCHES)
     spread = greys.max(axis=1) - greys.min(axis=1)
-    # white..dark grey: at most a faint cast. Only 3 frames here; a full roll balances better.
-    assert spread[:-1].max() < 0.05 and spread[:-1].mean() < 0.035, spread
+    assert spread[:-1].max() < 0.03 and spread[:-1].mean() < 0.02, spread  # no visible cast
     lum = greys.mean(axis=1)
     assert np.all(np.diff(lum) < 0), lum                # white -> black, strictly darker
 

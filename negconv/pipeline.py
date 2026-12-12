@@ -71,6 +71,8 @@ class FrameReport:
     base_rgb: list[float]
     base_method: str
     box: tuple[float, float, float, float]
+    box_source: str              # "detected" or "roll" (snapped to the roll's frame)
+    scan_clipped_pct: float      # % of the picture at sensor maximum in the scan
     alignment: str
     density_range: float
     midtone_gamma: float
@@ -240,8 +242,120 @@ class Settings:
 class _FrameInfo:
     path: Path
     base: an.BaseEstimate
-    box: tuple
-    px: np.ndarray       # subsampled densities inside the picture (frame's own base)
+    detection: an.FrameDetection
+    absd: np.ndarray     # subsampled -log10(scan): density for any base is absd + log10(base)
+    clipped: np.ndarray  # subsampled clip mask
+    thumb: np.ndarray    # small sRGB preview (uint8, BGR) for frames_check.jpg
+    box: tuple = ()      # final crop after roll reconciliation
+    box_source: str = "detected"
+
+
+# Clipped-base decision: share of pixels at sensor maximum (see decide_base)
+CLIPPED_BASE_MIN = 0.05
+CLIPPED_BASE_SURE = 0.08
+
+
+def decide_base(estimates: list[an.BaseEstimate]) -> tuple[np.ndarray, bool]:
+    """One film-base colour for the roll, and whether the base is clipped in the scans.
+
+    If the clear film is clipped, the brightest *unclipped* plateau that
+    estimate_base finds is really a bright patch of picture, and it changes from
+    frame to frame. Using it would flatten every part of the picture brighter
+    than it to zero density. The honest answer is then "the base is at least
+    the clip level", so the clip level (1.0) is used: densities are offset by an
+    unknown constant, which the black point and colour alignment absorb anyway.
+    """
+    rgbs = np.stack([e.rgb for e in estimates])
+    clipped = float(np.median([e.clipped for e in estimates]))
+    g = rgbs[:, 1]
+    spread = float(g.max() / max(g.min(), 1e-6))
+    if clipped >= CLIPPED_BASE_SURE or (clipped >= CLIPPED_BASE_MIN and spread > 1.3):
+        return np.ones(3, dtype=np.float32), True
+    return np.median(rgbs, axis=0).astype(np.float32), False
+
+
+def reconcile_frames(
+    detections: list[an.FrameDetection],
+    tol: float = 0.02,
+    max_shift: float = 0.06,
+) -> tuple[list[tuple], list[str]]:
+    """Make crops agree across a roll.
+
+    In a holder or on a light table every frame of a roll has the same size,
+    and usually nearly the same position. The frame size per axis is the value
+    most frames agree on (within `tol`, ties going to the larger size); a frame that disagrees keeps whichever
+    of its two detected edges is closest to where the roll's edges are (it may
+    have shifted by up to `max_shift`) and gets the roll's size; with no
+    trustworthy edge it gets the roll's position. Needs >= 3 frames.
+    """
+    n = len(detections)
+    boxes = np.array([d.box for d in detections], dtype=np.float64)
+    out = boxes.copy()
+    source = ["detected"] * n
+    if n < 3:
+        return [tuple(map(float, b)) for b in out], source
+
+    for a, b in ((0, 1), (2, 3)):  # (top, bottom), (left, right)
+        found = np.array([d.edges_found[a] and d.edges_found[b] for d in detections])
+        sizes = boxes[:, b] - boxes[:, a]
+        pool = sizes[found] if found.sum() >= 2 else sizes
+        # most-agreed size; on a tie the larger one (thin shadows only ever shrink a box)
+        votes = np.array([(np.abs(pool - v) <= tol).sum() for v in pool])
+        centre = pool[votes == votes.max()].max()
+        size = float(np.median(pool[np.abs(pool - centre) <= tol]))
+        good = found & (np.abs(sizes - size) <= tol)
+        if good.sum() < max(2, int(np.ceil(0.25 * n))):
+            continue  # no convincing agreement on this axis; leave frames alone
+        pos_a = float(np.median(boxes[good, a]))
+        pos_b = float(np.median(boxes[good, b]))
+        for i in np.flatnonzero(~good):
+            ea, eb = boxes[i, a], boxes[i, b]
+            da = abs(ea - pos_a) if detections[i].edges_found[a] else np.inf
+            db = abs(eb - pos_b) if detections[i].edges_found[b] else np.inf
+            if min(da, db) <= max_shift:
+                if da <= db:
+                    out[i, a], out[i, b] = ea, ea + size
+                else:
+                    out[i, a], out[i, b] = eb - size, eb
+            else:
+                out[i, a], out[i, b] = pos_a, pos_b
+            source[i] = "roll"
+    out = np.clip(out, 0.0, 1.0)
+    return [tuple(map(float, b)) for b in out], source
+
+
+def _thumbnail(img: np.ndarray, width: int = 320) -> np.ndarray:
+    import cv2
+
+    step = max(1, img.shape[1] // width)
+    prev = tone.srgb_preview(img[::step, ::step])
+    return np.ascontiguousarray((prev * 255).astype(np.uint8)[:, :, ::-1])
+
+
+def write_frames_check(frames: list[_FrameInfo], path: Path, cols: int = 6) -> None:
+    """Contact sheet of every scan with its crop: green = detected, orange = fixed by the roll."""
+    import cv2
+
+    tw = 320
+    tiles = []
+    for f in frames:
+        t = f.thumb
+        th = int(t.shape[0] * tw / t.shape[1])
+        t = cv2.resize(t, (tw, th), interpolation=cv2.INTER_AREA)
+        top, bottom, left, right = f.box
+        colour = (60, 200, 60) if f.box_source == "detected" else (0, 140, 255)
+        cv2.rectangle(t, (int(left * tw), int(top * th)), (int(right * tw), int(bottom * th)), colour, 3)
+        label = f.path.stem + ("" if f.box_source == "detected" else "  (roll)")
+        cv2.putText(t, label, (6, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(t, label, (6, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        tiles.append(t)
+    th = max(t.shape[0] for t in tiles)
+    tiles = [np.pad(t, ((0, th - t.shape[0]), (0, 0), (0, 0)), constant_values=255) for t in tiles]
+    while len(tiles) % cols:
+        tiles.append(np.full_like(tiles[0], 255))
+    pad = lambda t: np.pad(t, ((4, 4), (4, 4), (0, 0)), constant_values=255)
+    rows = [np.hstack([pad(t) for t in tiles[i:i + cols]]) for i in range(0, len(tiles), cols)]
+    cv2.imwrite(str(path), np.vstack(rows), [cv2.IMWRITE_JPEG_QUALITY, 85])
 
 
 def convert_roll(
@@ -278,17 +392,41 @@ def convert_roll(
 
     # ---- pass 1: measure
     frames: list[_FrameInfo] = []
+    S = an.SAMPLE_STEP
     for p in paths:
         img = load(p, True)
         base = fixed_base or an.estimate_base(img)
-        d = an.to_density(img, base.rgb)
-        box = an.detect_frame(d)
-        frames.append(_FrameInfo(p, base, box, an.box_pixels(d, box)))
-        log(f"  measured {p.name}: base {np.round(base.rgb, 4)}  frame {np.round(box, 3)}")
-        del img, d
+        det = an.find_frame(img, base.rgb)
+        small = img[::S, ::S]
+        frames.append(_FrameInfo(p, base, det,
+                                 -np.log10(np.maximum(small, 1e-5)).astype(np.float32),
+                                 an.clipped_mask(small), _thumbnail(img)))
+        log(f"  measured {p.name}: base {np.round(base.rgb, 4)}  frame {np.round(det.box, 3)}"
+            + ("" if det.reliable else "  (unsure)"))
+        del img, small
 
-    roll_base = np.median(np.stack([f.base.rgb for f in frames]), axis=0).astype(np.float32)
-    film_class = an.classify_film(roll_base)
+    # ---- one film base, consistent crops
+    roll_notes = []
+    if fixed_base:
+        roll_base, base_clipped = fixed_base.rgb, False
+    else:
+        roll_base, base_clipped = decide_base([f.base for f in frames])
+    if base_clipped:
+        roll_notes.append(
+            "the clear film is clipped in the scans, so the film base could not be measured; "
+            "scan about 1 stop darker (clear film just below clipping) for full shadow detail")
+        log("  note: " + roll_notes[-1])
+    # colour vs B&W from the base, or from the brightest picture areas if the base is clipped
+    film_class = an.classify_film(
+        np.median(np.stack([f.base.rgb for f in frames]), axis=0) if base_clipped else roll_base)
+
+    boxes, sources = reconcile_frames([f.detection for f in frames])
+    for f, box, src in zip(frames, boxes, sources):
+        f.box, f.box_source = box, src
+    n_fixed = sources.count("roll")
+    if n_fixed:
+        log(f"  {n_fixed} frame crop(s) adjusted to match the rest of the roll")
+    write_frames_check(frames, out_dir / "frames_check.jpg")
 
     # ---- film profile
     profiles = load_profiles(settings.profiles_file)
@@ -296,9 +434,8 @@ def convert_roll(
         profile = find_profile(profiles, settings.film)
     else:
         profile = profiles["generic-color" if film_class == "color" else "generic-bw"]
-    roll_notes = []
     if profile.film_class != film_class:
-        roll_notes.append(f"base looks like {film_class} film but profile '{profile.key}' "
+        roll_notes.append(f"film looks like {film_class} but profile '{profile.key}' "
                           f"is {profile.film_class}; using the profile")
         log("  note: " + roll_notes[-1])
     rendering = resolve(profile, settings.push, settings.contrast, settings.sharpness,
@@ -313,11 +450,17 @@ def convert_roll(
     use_roll = balance == "roll"
     colour = profile.film_class == "color"
 
+    def frame_base(f: _FrameInfo) -> np.ndarray:
+        if use_roll or base_clipped or fixed_base:
+            return roll_base
+        return f.base.rgb
+
     roll_alignment = None
     frame_px = []
     for f in frames:
-        # re-express each frame's densities relative to the roll's base
-        frame_px.append(f.px + np.log10(roll_base / f.base.rgb) if use_roll else f.px)
+        ys, xs = an.box_slice(f.absd.shape, f.box)
+        px = f.absd[ys, xs].reshape(-1, 3) + np.log10(frame_base(f))
+        frame_px.append(np.maximum(px, 0.0))
     if use_roll and colour:
         als = [_alignment_from_points(*neutral_points(px, tuning.align_frac), "roll")
                for px in frame_px]
@@ -338,10 +481,18 @@ def convert_roll(
     reports = []
     for f in frames:
         img = load(f.path, preview)
-        base = roll_base if use_roll else f.base.rgb
+        base = frame_base(f)
         out, info = render(img, base, f.box, rendering, roll_alignment, tuning,
                            settings.crop, roll_exposure)
         del img
+        ys, xs = an.box_slice(f.clipped.shape, f.box)
+        clip_pct = float(f.clipped[ys, xs].mean())
+        frame_notes = [] if base_clipped else list(f.base.notes)
+        if f.box_source == "roll":
+            frame_notes.append("crop taken from the rest of the roll (detection disagreed)")
+        if clip_pct > 0.005:
+            frame_notes.append(f"{100 * clip_pct:.1f}% of the picture is clipped in the scan "
+                               "(thinnest shadows print as flat black)")
         stem = f.path.stem
         if jpeg or preview:
             io.save_jpeg(out_dir / f"{stem}_pos.jpg", out)
@@ -349,10 +500,12 @@ def convert_roll(
             io.save_tiff16(out_dir / f"{stem}_pos.tif", out)
         rep = FrameReport(
             file=f.path.name, film=profile.key, film_class=profile.film_class,
-            base_rgb=[float(v) for v in base], base_method=f.base.method, box=f.box,
+            base_rgb=[float(v) for v in base],
+            base_method="clipped" if base_clipped else f.base.method, box=f.box,
+            box_source=f.box_source, scan_clipped_pct=round(100 * clip_pct, 2),
             alignment=info["alignment"], density_range=round(info["density_range"], 3),
             midtone_gamma=round(info["midtone_gamma"], 3), contrast_k=round(rendering.k, 2),
-            notes=list(f.base.notes) + roll_notes,
+            notes=frame_notes + roll_notes,
         )
         reports.append(rep)
         log(f"  wrote {stem}_pos  (range {rep.density_range}, midtone gamma {rep.midtone_gamma})")
