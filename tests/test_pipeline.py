@@ -416,6 +416,7 @@ class _FakeUpright:
     """Stands in for the model, so these tests need neither ONNX Runtime nor a download."""
     answers: list = []
     seen: list = []
+    version = orient.TESTED
 
     def __init__(self, log=print):
         self._answers = iter(self.answers)
@@ -482,28 +483,106 @@ def test_auto_rotate_judges_the_picture_not_the_border(tmp_path, monkeypatch):
     assert tifffile.imread(tmp_path / "out" / "frame01_pos.tif").shape[:2] == full[::-1]  # border kept, turned
 
 
-def test_orientation_model_download_is_verified(tmp_path, monkeypatch):
-    import hashlib
+class _FakeHub:
+    """A model hub in a local folder: publish() adds a version, like a new upload to the real one."""
 
-    good, src = b"model bytes", tmp_path / "src"
-    monkeypatch.setattr(orient, "MODEL_DIR", tmp_path / "models")
-    monkeypatch.setattr(orient, "MODEL_URL", src.as_uri())
-    monkeypatch.setattr(orient, "MODEL_SHA256", hashlib.sha256(good).hexdigest())
-    quiet = lambda s: None
-    with pytest.raises(orient.OrientationError, match="could not download"):
-        orient.model_path(quiet)
-    src.write_bytes(b"tampered")
-    with pytest.raises(orient.OrientationError, match="checksum"):
-        orient.model_path(quiet)
-    assert not list((tmp_path / "models").iterdir())             # nothing bad left behind
-    src.write_bytes(good)
-    path = orient.model_path(quiet)
-    assert path.read_bytes() == good
-    src.unlink()
-    assert orient.model_path(quiet) == path                      # cached: no second download
-    path.write_bytes(b"corrupt")
-    with pytest.raises(orient.OrientationError):
-        orient.model_path(quiet)                                 # a damaged cache is not used
+    def __init__(self, tmp_path, monkeypatch):
+        self.root, self.entries = tmp_path / "hub", []
+        monkeypatch.setattr(orient, "HUB", self.root.as_uri())
+        monkeypatch.setattr(orient, "MODEL_DIR", tmp_path / "models")
+        self.index = self.root / "api"
+        real_open = orient.urllib.request.urlopen
+
+        def urlopen(url, timeout):                                # file:// URLs have no query string
+            return real_open(self.index.as_uri() if "/api/models/" in url else url, timeout=timeout)
+
+        monkeypatch.setattr(orient.urllib.request, "urlopen", urlopen)
+        self.tested = self.publish("model_v1.onnx", b"v1", "2025-01-01")
+        monkeypatch.setattr(orient, "TESTED", self.tested)
+
+    def publish(self, name, content, date, sha=None):
+        import hashlib
+
+        v = orient.ModelVersion(name, f"rev{len(self.entries)}", sha or hashlib.sha256(content).hexdigest())
+        file = self.root / orient.REPO / "resolve" / v.revision / name
+        file.parent.mkdir(parents=True)
+        file.write_bytes(content)
+        self.entries.append({"type": "file", "path": name, "lfs": {"oid": v.sha256},
+                             "lastCommit": {"id": v.revision, "date": date}})
+        self.index.write_text(json.dumps(self.entries))
+        return v
+
+    def go_offline(self):
+        self.root.rename(self.root.with_name("gone"))
+
+
+@pytest.fixture
+def hub(tmp_path, monkeypatch):
+    class Session:                                                # loads anything except b"broken"
+        def get_inputs(self):
+            return [type("I", (), {"name": "input"})]
+
+    def load(path):
+        if path.read_bytes() == b"broken":
+            raise orient.OrientationError("it does not load or run")
+        return Session()
+
+    monkeypatch.setitem(sys.modules, "onnxruntime", type(sys)("onnxruntime"))
+    monkeypatch.setattr(orient.OrientationModel, "_load", staticmethod(load))
+    return _FakeHub(tmp_path, monkeypatch)
+
+
+def _used(log=None):
+    return orient.OrientationModel((log if log is not None else []).append).version
+
+
+def test_orientation_model_is_updated_when_a_new_one_is_published(hub):
+    assert _used() == hub.tested
+    log = []
+    assert _used(log) == hub.tested and log == []                 # checked, nothing new: no download
+    v2 = hub.publish("model_v2.onnx", b"v2", "2025-02-01")
+    assert _used(log) == v2 and v2.path.read_bytes() == b"v2"
+    assert any("updated: model_v1.onnx -> model_v2.onnx" in line for line in log)
+    same_name = hub.publish("model_v2.onnx", b"v2 again", "2025-03-01")
+    assert _used() == same_name and same_name.path.read_bytes() == b"v2 again"
+    assert not v2.path.exists() and hub.tested.path.exists()      # old one cleaned up, tested one kept
+
+
+def test_orientation_model_works_offline_with_the_saved_one(hub):
+    v2 = hub.publish("model_v2.onnx", b"v2", "2025-02-01")
+    assert _used() == v2
+    hub.go_offline()
+    log = []
+    assert _used(log) == v2
+    assert any("could not check for a newer" in line for line in log)
+
+
+def test_orientation_model_offline_and_never_downloaded(hub):
+    hub.go_offline()
+    with pytest.raises(orient.OrientationError, match="could not download.*yourself"):
+        _used()
+
+
+@pytest.mark.parametrize("content, sha", [(b"broken", None), (b"tampered", "0" * 64)])
+def test_bad_orientation_model_update_falls_back(hub, content, sha):
+    v2 = hub.publish("model_v2.onnx", b"v2", "2025-02-01")
+    assert _used() == v2
+    hub.publish("model_v3.onnx", content, "2025-03-01", sha)
+    log = []
+    assert _used(log) == v2 and orient.saved_version() == v2      # keeps the one that last worked
+    assert any("model_v3.onnx not used" in line for line in log)
+    v2.path.write_bytes(b"damaged on disk")
+    assert _used() == v2 and v2.path.read_bytes() == b"v2"        # checksum notices, downloads again
+
+
+def test_orientation_model_ignores_odd_hub_answers(hub):
+    hub.publish("model_v9.onnx", b"v9", "2025-09-01")
+    hub.entries[-1]["path"] = "../../evil.onnx"
+    hub.index.write_text(json.dumps(hub.entries))
+    assert _used() == hub.tested                                  # never writes outside the model folder
+    for answer in ("[]", "{}", "not json", '[{"type": "file", "path": "x.onnx"}]'):
+        hub.index.write_text(answer)
+        assert _used() == hub.tested
 
 
 def test_cli_auto_rotate_flag_and_missing_install(tmp_path, monkeypatch, capsys):
@@ -517,11 +596,14 @@ def test_cli_auto_rotate_flag_and_missing_install(tmp_path, monkeypatch, capsys)
     assert main([str(folder), "--preview", "--no-auto-rotate"]) == 0  # CLI flag wins
 
 
-@pytest.mark.skipif(not (orient.MODEL_DIR / orient.MODEL_FILE).is_file(),
+@pytest.mark.skipif(not orient.TESTED.path.is_file(),
                     reason="orientation model not downloaded (run negconv --auto-rotate once)")
 @pytest.mark.parametrize("stock", [fs.COLOR_NEG, fs.BW_NEG])
-def test_real_orientation_model_on_converted_frames(tmp_path, stock):
+def test_real_orientation_model_on_converted_frames(tmp_path, monkeypatch, stock):
     pytest.importorskip("onnxruntime")
+    monkeypatch.setattr(orient, "newest_version", lambda: orient.TESTED)   # no network in tests
+    monkeypatch.setattr(orient, "CURRENT", str(tmp_path / "current.json"))  # leave the real one alone
+    monkeypatch.setattr(orient, "saved_version", lambda: orient.TESTED)
     _write_roll(tmp_path / "roll", stock=stock, checker_first=False)
     pl.convert_roll(sorted((tmp_path / "roll").glob("*.tif")), tmp_path / "out", pl.Settings(), log=lambda s: None)
     model = orient.OrientationModel(lambda s: None)

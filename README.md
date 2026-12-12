@@ -62,8 +62,10 @@ plain sky, textures), the frame follows the rest of the roll, because film goes 
 way every time; the log marks these frames for you to check. With fewer than 5 sure frames to go by, it is left as scanned.
 Each frame's turn and confidence are in `negconv_log.json`. It does not notice film scanned from the wrong side (mirrored).
 
-The model is downloaded from Hugging Face on first use (81 MB, checksum verified) to `~/.negconv/models/`.
-Everything runs on your computer; your pictures are not uploaded. Model:
+Every `--auto-rotate` run asks Hugging Face for the newest version of the model and downloads it (81 MB,
+checksum verified) to `~/.negconv/models/` if it changed. Offline, or if a new version does not work, the last
+one that worked is used. `negconv_log.json` records which version turned your pictures; if results change
+after an update, look there. Everything runs on your computer; your pictures are not uploaded. Model:
 [deep-image-orientation-detection](https://huggingface.co/DuarteBarbosa/deep-image-orientation-detection) (MIT).
 
 ## Slide film (E-6)

@@ -47,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="keep the film border instead of cropping to the picture")
     p.add_argument("--auto-rotate", action=argparse.BooleanOptionalAction, default=None,
                    help="turn pictures upright with a pretrained model (needs the 'ml' extra; "
-                        "downloads 81 MB on first use)")
+                        "downloads the newest model, 81 MB, when it changes)")
     p.add_argument("--base-from", help="shot of blank developed film to read the base colour from")
     p.add_argument("--camera-wb", action="store_true", default=None,
                    help="use the white balance stored in the RAW instead of fixed daylight")

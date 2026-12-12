@@ -764,7 +764,9 @@ def convert_roll(
         log(f"  wrote {stem}_pos  (range {rep.density_range}, midtone gamma {rep.midtone_gamma}{turned})")
 
     (out_dir / "negconv_log.json").write_text(
-        json.dumps({"settings": asdict(settings), "reports": [asdict(r) for r in reports]}, indent=2)
+        json.dumps({"settings": asdict(settings),
+                    "orientation_model": asdict(upright.version) if upright else None,
+                    "reports": [asdict(r) for r in reports]}, indent=2)
     )
     return reports
 

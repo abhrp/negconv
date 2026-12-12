@@ -1,28 +1,55 @@
 """Which way is up: an optional pretrained model that finds each picture's rotation.
 
-It only *measures* (how likely each quarter turn is); the roll helps where one
-picture is not enough (decide_turns), and the pixels are turned in exact quarter turns, never resampled. Needs `pip install -e ".[ml]"`.
-The model is downloaded once; pictures are never sent anywhere.
+It only *measures* (how likely each quarter turn is). The roll helps where one
+picture is not enough (decide_turns), and the pixels are turned in exact quarter
+turns, never resampled. Needs `pip install -e ".[ml]"`.
+
+Every run asks Hugging Face for the newest version of the model and downloads it
+if it changed. Without a connection the saved one is used. Pictures are never
+sent anywhere.
 
 Model: DuarteBarbosa/deep-image-orientation-detection (EfficientNetV2-S, MIT licence).
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import tempfile
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
 import numpy as np
 
-MODEL_FILE = "orientation_model_v2_0.9882.onnx"
-MODEL_URL = ("https://huggingface.co/DuarteBarbosa/deep-image-orientation-detection/resolve/"
-             "9bc7687b9fd5152e220084ca23e13e7fa1daec38/" + MODEL_FILE)
-MODEL_SHA256 = "cffe911c1dff47fbfbbd90110aaab9c07134645c460d35b3ae8832079bea91ba"
+HUB = "https://huggingface.co"
+REPO = "DuarteBarbosa/deep-image-orientation-detection"
 MODEL_DIR = Path.home() / ".negconv" / "models"
+CURRENT = "orientation_model.json"   # in MODEL_DIR: the version that last worked
+CHECK_TIMEOUT = 5                    # seconds; a slow network should not hold up a conversion
+
+
+@dataclass(frozen=True)
+class ModelVersion:
+    file: str
+    revision: str    # commit on the hub: the address of exactly this file
+    sha256: str
+
+    @property
+    def url(self) -> str:
+        return f"{HUB}/{REPO}/resolve/{self.revision}/{self.file}"
+
+    @property
+    def path(self) -> Path:
+        """Versions never overwrite each other, even if a file is replaced under the same name."""
+        name = Path(self.file)
+        return MODEL_DIR / (self.file if self == TESTED else f"{name.stem}-{self.sha256[:8]}{name.suffix}")
+
+
+# The version negconv was tested with: used when nothing newer can be found or loaded.
+TESTED = ModelVersion("orientation_model_v2_0.9882.onnx", "9bc7687b9fd5152e220084ca23e13e7fa1daec38",
+                      "cffe911c1dff47fbfbbd90110aaab9c07134645c460d35b3ae8832079bea91ba")
 
 # Below this the picture alone does not show which way is up (sky, stars, night scenes).
 MIN_CONFIDENCE = 0.85
@@ -46,26 +73,47 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def model_path(log: Callable[[str], None] = print) -> Path:
-    """The model file, downloaded on first use. Only a file with the expected checksum is used."""
-    path = MODEL_DIR / MODEL_FILE
-    if path.is_file() and _sha256(path) == MODEL_SHA256:
+def newest_version() -> ModelVersion:
+    """The most recently published ONNX file of the model. Raises OSError or ValueError."""
+    with urllib.request.urlopen(f"{HUB}/api/models/{REPO}/tree/main?expand=true", timeout=CHECK_TIMEOUT) as resp:
+        entries = json.load(resp)
+    try:
+        models = [e for e in entries if e["type"] == "file" and e["path"].endswith(".onnx")
+                  and Path(e["path"]).name == e["path"]]          # top level only: the name becomes a local file
+        new = max(models, key=lambda e: e["lastCommit"]["date"])
+        return ModelVersion(new["path"], new["lastCommit"]["id"], new["lfs"]["oid"])
+    except (KeyError, TypeError) as e:
+        raise ValueError(f"unexpected answer from {HUB}") from e
+
+
+def saved_version() -> ModelVersion:
+    """The version that last worked on this computer, else the tested one."""
+    try:
+        return ModelVersion(**json.loads((MODEL_DIR / CURRENT).read_text()))
+    except (OSError, ValueError, TypeError):
+        return TESTED
+
+
+def fetch(version: ModelVersion, log: Callable[[str], None] = print) -> Path:
+    """Local file of this version, downloaded if needed. Only a file with the right checksum is used."""
+    path = version.path
+    if path.is_file() and _sha256(path) == version.sha256:
         return path
-    log(f"downloading the orientation model (81 MB, once) to {path}")
+    log(f"downloading the orientation model {version.file} to {path}")
     tmp = None
     try:
         MODEL_DIR.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(dir=MODEL_DIR, suffix=".part")
         tmp = Path(name)
-        with os.fdopen(fd, "wb") as out, urllib.request.urlopen(MODEL_URL, timeout=60) as resp:
+        with os.fdopen(fd, "wb") as out, urllib.request.urlopen(version.url, timeout=60) as resp:
             while chunk := resp.read(1 << 20):
                 out.write(chunk)
-        if _sha256(tmp) != MODEL_SHA256:
+        if _sha256(tmp) != version.sha256:
             raise OrientationError("the downloaded orientation model has the wrong checksum; not using it")
         os.replace(tmp, path)
     except OSError as e:
         raise OrientationError(f"could not download the orientation model ({e}). "
-                               f"Download {MODEL_URL} yourself and save it as {path}") from e
+                               f"Download {version.url} yourself and save it as {path}") from e
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
@@ -73,13 +121,50 @@ def model_path(log: Callable[[str], None] = print) -> Path:
 
 
 class OrientationModel:
+    """The newest model that works: the latest published, else the last one that worked, else the tested one."""
+
     def __init__(self, log: Callable[[str], None] = print):
         try:
-            import onnxruntime as ort
+            import onnxruntime  # noqa: F401  (fail before any download)
         except ImportError as e:
             raise OrientationError('auto-rotate needs ONNX Runtime: pip install -e ".[ml]"') from e
-        self._session = ort.InferenceSession(str(model_path(log)), providers=["CPUExecutionProvider"])
+        saved = saved_version()
+        candidates = [saved, TESTED]
+        try:
+            candidates.insert(0, newest_version())
+        except (OSError, ValueError) as e:
+            log(f"could not check for a newer orientation model ({e}); using the saved one")
+        error = None
+        for version in dict.fromkeys(candidates):
+            try:
+                self._session = self._load(fetch(version, log))
+                break
+            except OrientationError as e:
+                log(f"orientation model {version.file} not used: {e}")
+                error = e
+        else:
+            raise error
+        self.version = version
         self._input = self._session.get_inputs()[0].name
+        if version != saved:
+            log(f"orientation model updated: {saved.file} -> {version.file}")
+            if saved != TESTED:
+                saved.path.unlink(missing_ok=True)
+        (MODEL_DIR / CURRENT).write_text(json.dumps(asdict(version), indent=2))
+
+    @staticmethod
+    def _load(path: Path):
+        """Open the model and check that it still takes and returns what predict() expects."""
+        import onnxruntime as ort
+
+        try:
+            session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+            out = session.run(None, {session.get_inputs()[0].name: np.zeros((1, 3, _INPUT, _INPUT), np.float32)})
+        except Exception as e:  # ONNX Runtime has no common public base class for its errors
+            raise OrientationError(f"it does not load or run ({e})") from e
+        if np.shape(out[0]) != (1, 4):
+            raise OrientationError(f"it answers with shape {np.shape(out[0])} instead of four turns")
+        return session
 
     def predict(self, img: np.ndarray) -> np.ndarray:
         """Probability that a finished picture needs a clockwise turn of 0, 90, 180, 270 degrees.
