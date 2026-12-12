@@ -38,16 +38,31 @@ Command-line flags override `roll.json`, which overrides the film profile's defa
 | `--base-from` | a RAW of blank film | Most accurate film-base colour (see below). |
 | `--no-crop` | | Keep the film border. |
 | `--auto-rotate` | | Turn every picture upright (see below). `--no-auto-rotate` overrides `roll.json`. |
+| `--title`, `--credit` | text | Contact sheet heading (default: the folder's name) and your name or studio. |
+| `--no-contact-sheet` | | Skip the contact sheet. |
 | `--preview` | | Half size, JPEG only: quick look at a whole roll. |
 | `-o / --out` | a folder | Where to write results (created if missing). Default `<folder>/positives/`. |
 
-Outputs go to `<folder>/positives/`, or the folder given with `-o`. Two more files are written there:
+Outputs go to `<folder>/positives/`, or the folder given with `-o`. More files are written there:
 
-- `frames_check.jpg` is a contact sheet of every scan with its crop drawn on it. Green means the crop
+- `contact_sheet.pdf` shows the finished roll on one A3 page (see below).
+- `frames_check.jpg` is a working overview of every scan with its crop drawn on it. Green means the crop
   was detected; orange means it was taken from the rest of the roll because detection disagreed.
   Look at this first if a crop seems wrong.
 - `negconv_log.json` records what was measured and decided for each frame, including the crop
   source and how much of the picture was clipped in the scan.
+
+## Contact sheet
+
+```bash
+negconv ~/scans/roll-042 --auto-rotate --title "Winter market, Berlin" --credit "Studio Name"
+```
+
+Every run ends with a contact sheet of the finished pictures: a PDF for A3 photo paper (upright page, 300 dpi; print
+it at 100 %). Frames are in roll order with number and file name, and a heading with the film, push, number of frames and scan date. All frames are the same size, six to a
+row and always landscape: with `--auto-rotate` landscape shots stand upright and portrait shots lie on their side.
+A 36-exposure roll fits on one page; longer rolls continue on more pages. Put `"title"` and `"credit"` in `roll.json` to keep them with the roll. With
+`--preview` it is a fast way to see a whole roll before converting it at full size.
 
 ## Auto-rotation
 
@@ -154,6 +169,8 @@ negconv/
   analysis.py    film base, colour vs B&W, picture-area detection, density
   pipeline.py    the stages above + two-pass roll processing
   tone.py        paper curve, auto exposure, saturation, sharp/soft
+  contact.py     contact sheet (PDF, A3)
+  fonts/         Inter, for the contact sheet (SIL Open Font License)
   orient.py      optional auto-rotation model (download, predict, turn)
   profiles.py    film profiles + look → concrete numbers
   profiles.json  the film stocks (edit, or add ~/.negconv/profiles.json)

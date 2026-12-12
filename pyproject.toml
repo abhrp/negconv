@@ -27,4 +27,4 @@ negconv = "negconv.cli:main"
 packages = ["negconv"]
 
 [tool.setuptools.package-data]
-negconv = ["profiles.json"]
+negconv = ["profiles.json", "fonts/*"]

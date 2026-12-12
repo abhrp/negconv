@@ -23,9 +23,10 @@ python -m negconv ...            # same as the console script
 
 - `negconv/io.py` — load RAW (rawpy/LibRaw) / TIFF as linear float32; save TIFF16 / JPEG.
 - `negconv/analysis.py` — film-base estimate, colour vs B&W classification, picture-area detection (`find_frame` / `detect_frame` for negatives, `find_frame_positive` for slides, both via `frame_from_border`), density conversion.
-- `negconv/pipeline.py` — the conversion stages, `Settings` (user options), `Tuning` (internal constants), two-pass `convert_roll`, roll-level `decide_base` / `reconcile_frames`, `frames_check.jpg` contact sheet. Slides: `slide_levels` + `render_positive`.
+- `negconv/pipeline.py` — the conversion stages, `Settings` (user options), `Tuning` (internal constants), two-pass `convert_roll`, roll-level `decide_base` / `reconcile_frames`, `frames_check.jpg` crop overview. Slides: `slide_levels` + `render_positive`.
 - `negconv/tone.py` — paper curve, auto exposure (midtone gamma), saturation, sharpen/soften, sRGB encode.
 - `negconv/profiles.py` + `profiles.json` — film stocks and resolving look settings to numbers. Users can add `~/.negconv/profiles.json`.
+- `negconv/contact.py` — contact sheet of the finished pictures (PDF only, A3 upright, 300 dpi). User's choices: uniform frames, always 6 per row, always landscape; auto-rotate applies, and portrait shots are then laid on their side (`thumbnail`). Uses the bundled `fonts/Inter.ttf` (OFL): Pillow's built-in font has no accented letters. Not the same as `frames_check.jpg`, which shows scans and crops.
 - `negconv/orient.py` — optional auto-rotation: checks Hugging Face for the newest model each run, checksummed download to `~/.negconv/models`, fallback newest → last that worked → `TESTED`, prediction, lossless quarter turns.
 - `negconv/cli.py` — argparse, `roll.json` handling.
 - `tests/filmsim.py` — film + scan simulator (characteristic curves, orange mask, push; `SLIDE` / `BW_SLIDE` + `expose_slide` for reversal film, `border_d` for a black slide border; `layout="strip"` with sprocket holes, or `layout="holder"` with a thin clear ring; `brightest_base > 1` clips the clear film).

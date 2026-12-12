@@ -56,6 +56,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="0 = print every frame like the roll average, 1 = auto-expose each frame "
                         "on its own (default 0.5)")
     p.add_argument("--profiles", help="extra profiles JSON to merge in")
+    p.add_argument("--contact-sheet", action=argparse.BooleanOptionalAction, default=None,
+                   help="contact sheet of the finished pictures, a PDF for A3 paper (default: on)")
+    p.add_argument("--title", help="contact sheet heading (default: the scan folder's name)")
+    p.add_argument("--credit", help="contact sheet, top right: photographer or studio")
     p.add_argument("--preview", action="store_true", help="half size, JPEG only (fast)")
     p.add_argument("--jpeg", action="store_true", help="also write JPEGs next to the TIFFs")
     p.add_argument("--list-films", action="store_true", help="list film profiles and exit")

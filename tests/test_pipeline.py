@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import filmsim as fs  # noqa: E402
 
 from negconv import analysis as an  # noqa: E402
+from negconv import contact  # noqa: E402
 from negconv import orient  # noqa: E402
 from negconv import pipeline as pl  # noqa: E402
 from negconv.cli import main  # noqa: E402
@@ -612,6 +613,95 @@ def test_real_orientation_model_on_converted_frames(tmp_path, monkeypatch, stock
         for turned in (0, 90, 180, 270):                         # scanned turned clockwise by this much
             p = model.predict(orient.rotate(upright, turned))
             assert (turned + 90 * p.argmax()) % 360 == 0 and p.max() >= orient.MIN_CONFIDENCE, (f.name, turned, p)
+
+
+# ----------------------------------------------------------------------------- contact sheet
+
+LAND, PORT, PANO = (480, 720), (720, 480), (265, 720)
+
+
+@pytest.mark.parametrize("sizes, n_pages", [
+    ([LAND], 1), ([LAND] * 39, 1), ([LAND] * 60, 1), ([LAND] * 61, 2), ([LAND] * 38 + [PANO], 1),
+    ([PANO] * 20, 1), ([(500, 500)] * 36, 1), ([(500, 500)] * 72, 2),
+])
+def test_contact_sheet_layout_is_a_uniform_grid(sizes, n_pages):
+    frame_h, pages = contact.layout(sizes)
+    assert len(pages) == n_pages
+    assert [i for page in pages for i, _, _ in page] == list(range(len(sizes)))   # roll order, none lost
+    bottom = contact.PAGE_H - contact.MARGIN - (contact.FOOTER_H if n_pages > 1 else 0)
+    for page in pages:
+        rows = [page[k:k + 6] for k in range(0, len(page), 6)]
+        for row in rows:
+            assert len({y for _, _, y in row}) == 1                                # six per row, in line
+            assert [x for _, x, _ in row] == [x for _, x, _ in rows[0]][: len(row)]
+        tops = [row[0][2] for row in rows]
+        assert tops[0] == contact.MARGIN + contact.HEADER_H
+        assert all(b - a >= frame_h + contact.CAPTION_H for a, b in zip(tops, tops[1:]))
+        assert tops[-1] + frame_h + contact.CAPTION_H <= bottom
+        assert max(x for _, x, _ in page) + contact.COLUMN_W <= contact.PAGE_W - contact.MARGIN
+
+
+def test_contact_sheet_frames_are_trimmed_to_one_size_but_never_cut_badly():
+    w, h = contact.COLUMN_W, round(contact.COLUMN_W / 1.5)
+    for ph, pw in [(480, 720), (470, 720), (480, 700)]:                            # crops differ a little
+        assert contact._uniform(np.zeros((ph, pw, 3), np.uint8), w, h).shape == (h, w, 3)
+    for ph, pw in [PORT, PANO]:                                                    # other shapes: shown whole
+        out = contact._uniform(np.zeros((ph, pw), np.uint8), w, h)
+        assert out.shape[0] <= h and out.shape[1] <= w and abs(out.shape[1] / out.shape[0] - pw / ph) < 0.03
+
+
+def test_contact_sheet_pictures_are_always_landscape():
+    img = np.zeros((600, 400, 3), np.float32)
+    img[:60] = 1.0                                                                 # bright top
+    lying = contact.thumbnail(img)
+    assert lying.shape[0] < lying.shape[1]
+    assert lying[:, :20].min() > 200 and lying[:, -20:].max() < 50                 # top to the left
+    assert contact.thumbnail(img[:300])[:20].min() > 200                           # landscape: left alone
+
+
+def test_contact_sheet_is_an_a3_pdf(tmp_path):
+    import re
+
+    rng = np.random.default_rng(0)
+    shots = [contact.Shot(f"a_rather_long_scan_file_name_{i:04d}", rng.integers(0, 255, (*LAND, 3), np.uint8))
+             for i in range(70)]
+    for n, n_pages in [(70, 2), (4, 1)]:
+        contact.write_contact_sheet(shots[:n], tmp_path / "sheet.pdf", "Köln – Straßenfest " * 9, "Film", "Café Studio")
+        boxes = re.findall(rb"/MediaBox \[ ?0 0 ([\d.]+) ([\d.]+)", (tmp_path / "sheet.pdf").read_bytes())
+        assert len(boxes) == n_pages
+        assert all(abs(float(w) / 72 * 25.4 - 297) < 0.5 and abs(float(h) / 72 * 25.4 - 420) < 0.5 for w, h in boxes)
+    frame_h, pages = contact.layout([LAND] * 4)
+    page = np.asarray(contact._draw_page(shots, pages[0], frame_h, "Köln – Straßenfest " * 9, "Film", "Café Studio", 1, 1))
+    assert page[:, : contact.MARGIN - 2].min() == 255 and page[:, -contact.MARGIN + 2:].min() == 255  # long title fits
+
+
+@pytest.mark.parametrize("stock, film", [(fs.COLOR_NEG, "gold200"), (fs.BW_NEG, "hp5")])
+def test_contact_sheet_shows_the_finished_pictures(tmp_path, monkeypatch, stock, film):
+    """Pictures on the sheet are the converted ones, turned like the files but always landscape."""
+    folder = tmp_path / "roll"
+    _write_roll(folder, stock=stock)
+    (folder / "roll.json").write_text(json.dumps({"film": film, "push": 1, "title": "Berlin", "credit": "Me"}))
+    seen = {}
+    real = contact.write_contact_sheet
+    monkeypatch.setattr(contact, "write_contact_sheet", lambda *a: seen.update(args=a) or real(*a))
+    _fake_upright(monkeypatch, [_p(90, 0.95), _p(0, 0.95), _p(180, 0.95)])
+    assert main([str(folder), "--auto-rotate", "--title", "Hamburg"]) == 0
+    shots, path, title, details, credit = seen["args"]
+    out = path.parent
+    assert [p.name for p in out.glob("contact_sheet*")] == ["contact_sheet.pdf"]
+    assert (title, credit) == ("Hamburg", "Me")                                    # flag beats roll.json
+    assert details == f"{load_profiles()[film].name}  ·  pushed 1 stop  ·  3 frames"
+    for s in shots:
+        pic = tifffile.imread(out / f"{s.name}_pos.tif").astype(np.float32) / 65535
+        if s is shots[0]:
+            assert pic.shape[0] > pic.shape[1]                                     # the file stands upright
+            pic = orient.rotate(pic, 270)                                          # the sheet shows it lying
+        assert np.abs(contact.thumbnail(pic).astype(int) - s.picture).max() <= 1
+    assert all(s.picture.shape[0] < s.picture.shape[1] for s in shots)
+
+    monkeypatch.undo()
+    assert main([str(folder), "--preview", "--no-contact-sheet", "-o", str(tmp_path / "none")]) == 0
+    assert not list((tmp_path / "none").glob("contact_sheet*"))
 
 
 # ----------------------------------------------------------------------------- CLI

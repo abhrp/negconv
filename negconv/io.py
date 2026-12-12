@@ -4,6 +4,7 @@ Everything inside the pipeline is float32, linear, HxWx3, with 1.0 = sensor clip
 """
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -97,6 +98,17 @@ def read_exposure(path: str | Path) -> float | None:
     iso = other.iso_speed if other.iso_speed and other.iso_speed > 0 else 100.0
     f_number = other.aperture if other.aperture and other.aperture > 0 else 1.0
     return float(other.shutter_speed * iso / 100.0 / f_number**2)
+
+
+def read_date(path: str | Path) -> datetime | None:
+    """When this scan was taken, by the camera's clock (RAW only)."""
+    if Path(path).suffix.lower() not in RAW_EXTS:
+        return None
+    import rawpy
+
+    with rawpy.imread(str(path)) as raw:
+        date = getattr(getattr(raw, "other", None), "timestamp", None)
+    return date if date and date.year > 1990 else None  # cameras without a set clock say 1970 or 1980
 
 
 def save_tiff16(path: str | Path, img: np.ndarray) -> None:

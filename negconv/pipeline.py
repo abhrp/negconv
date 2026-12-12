@@ -26,6 +26,7 @@ from typing import Callable, Iterable
 import numpy as np
 
 from . import analysis as an
+from . import contact
 from . import io
 from . import orient
 from . import tone
@@ -361,6 +362,9 @@ class Settings:
     tiff_gamma: str = "linear"
     base_from: str | None = None     # shot of blank film for the base colour
     profiles_file: str | None = None
+    contact_sheet: bool = True       # contact_sheet.pdf of the finished pictures (A3)
+    title: str | None = None         # contact sheet heading (default: the scan folder's name)
+    credit: str | None = None        # contact sheet, top right: photographer or studio
 
 
 @dataclass
@@ -523,6 +527,18 @@ def write_frames_check(frames: list[_FrameInfo], path: Path, cols: int = 6) -> N
     pad = lambda t: np.pad(t, ((4, 4), (4, 4), (0, 0)), constant_values=255)
     rows = [np.hstack([pad(t) for t in tiles[i:i + cols]]) for i in range(0, len(tiles), cols)]
     cv2.imwrite(str(path), np.vstack(rows), [cv2.IMWRITE_JPEG_QUALITY, 85])
+
+
+def _roll_details(film: str, push: float, n: int, scanned) -> str:
+    """The line under the contact sheet's title: film, push/pull, frames, scan date."""
+    film = film.removeprefix("Generic ")
+    parts = [film[0].upper() + film[1:]]
+    if push:
+        parts.append(f"{'pushed' if push > 0 else 'pulled'} {abs(push):g} stop{'' if abs(push) == 1 else 's'}")
+    parts.append(f"{n} frame{'' if n == 1 else 's'}")
+    if scanned:
+        parts.append(f"scanned {scanned.day} {scanned:%B %Y}")
+    return "  ·  ".join(parts)
 
 
 def convert_roll(
@@ -716,7 +732,7 @@ def convert_roll(
             f.small = None
 
     # ---- pass 2: render
-    reports = []
+    reports, shots = [], []
     for i, f in enumerate(frames):
         base, out, info = finish(i, load(f.path, preview), settings.crop)
         ys, xs = an.box_slice(f.clipped.shape, f.box)
@@ -737,6 +753,8 @@ def convert_roll(
             elif turn.source == "unsure":
                 frame_notes.append(f"not rotated: unsure which way is up (confidence {turn.confidence:.2f})")
         stem = f.path.stem
+        if settings.contact_sheet:
+            shots.append(contact.Shot(stem, contact.thumbnail(out)))
         if jpeg or preview:
             io.save_jpeg(out_dir / f"{stem}_pos.jpg", out)
         if not preview:
@@ -768,6 +786,11 @@ def convert_roll(
                     "orientation_model": asdict(upright.version) if upright else None,
                     "reports": [asdict(r) for r in reports]}, indent=2)
     )
+    if shots:
+        contact.write_contact_sheet(
+            shots, out_dir / "contact_sheet.pdf", settings.title or paths[0].resolve().parent.name.replace("_", " "),
+            _roll_details(profile.name, settings.push, len(shots), io.read_date(paths[0])), settings.credit or "")
+        log("  wrote contact_sheet.pdf")
     return reports
 
 
