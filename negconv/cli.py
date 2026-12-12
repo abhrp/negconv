@@ -107,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
         values["profiles_file"] = args.profiles
     settings = Settings(**values)
 
-    out = Path(args.out) if args.out else files[0].parent / "positives"
+    out = Path(args.out).expanduser() if args.out else files[0].parent / "positives"
     print(f"negconv: {len(files)} scan(s) -> {out}")
     convert_roll(files, out, settings, Tuning(), preview=args.preview, jpeg=args.jpeg)
     return 0

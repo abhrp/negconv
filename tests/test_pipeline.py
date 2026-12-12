@@ -249,3 +249,13 @@ def test_cli_reads_roll_json_and_writes_outputs(tmp_path):
     assert log["settings"]["film"] == "gold200"        # from roll.json
     assert log["settings"]["contrast"] == "high"       # CLI flag wins
     assert log["settings"]["sharpness"] == "soft"
+
+
+def test_cli_out_option_writes_to_chosen_folder(tmp_path):
+    folder = tmp_path / "roll"
+    _write_roll(folder)
+    out = tmp_path / "elsewhere" / "nested"
+    assert main([str(folder), "--film", "gold200", "-o", str(out)]) == 0
+    assert len(list(out.glob("*_pos.tif"))) == 3
+    assert (out / "negconv_log.json").is_file()
+    assert not (folder / "positives").exists()

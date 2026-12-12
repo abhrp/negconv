@@ -38,8 +38,9 @@ Command-line flags override `roll.json`, which overrides the film profile's defa
 | `--base-from` | a RAW of blank film | Most accurate film-base colour (see below). |
 | `--no-crop` | | Keep the film border. |
 | `--preview` | | Half size, JPEG only: quick look at a whole roll. |
+| `-o / --out` | a folder | Where to write results (created if missing). Default `<folder>/positives/`. |
 
-Outputs go to `<folder>/positives/`. Two more files are written there:
+Outputs go to `<folder>/positives/`, or the folder given with `-o`. Two more files are written there:
 
 - `frames_check.jpg` is a contact sheet of every scan with its crop drawn on it. Green means the crop
   was detected; orange means it was taken from the rest of the roll because detection disagreed.
