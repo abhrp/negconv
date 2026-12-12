@@ -82,8 +82,10 @@ class FrameReport:
     density_range: float
     midtone_gamma: float
     contrast_k: float
+    scan_exposure: float | None = None   # camera exposure from the RAW (s x ISO/100 / f^2)
     rotation: int = 0            # degrees clockwise applied to the output (auto_rotate)
     rotation_confidence: float | None = None   # None = auto_rotate off
+    rotation_source: str | None = None         # "model", "roll" (unsure, follows the roll), "unsure"
     notes: list[str] = field(default_factory=list)
 
 
@@ -151,13 +153,17 @@ def plan_exposure(
     # where on the paper curve the median must land to print at mid_output;
     # independent of contrast, so changing contrast does not change brightness
     x_mid = tone.paper_inverse(tuning.mid_output, rendering.k, rendering.print_range)
-    ev_shift = rendering.exposure * LOG10_2 * rendering.gamma / rng
-    target = float(np.clip(x_mid + ev_shift, 0.12, 0.9))
+    target = float(np.clip(x_mid, 0.12, 0.9))
     m_frame = float(np.clip((st.med - st.lo) / rng, 1e-3, 0.999))
     m_roll = float(np.clip(roll.mid, 1e-3, 0.999))
     g_frame = np.log(target) / np.log(m_frame)
     g_roll = np.log(target) / np.log(m_roll)
     g = float(np.clip(g_roll ** (1 - s) * g_frame ** s, 0.6, 1.7))
+
+    # the user's exposure comes on top of auto exposure, so its limits never swallow it
+    ev_shift = rendering.exposure * LOG10_2 * rendering.gamma / rng
+    wanted = float(np.clip(target + ev_shift, 0.05, 0.95))
+    g *= float(np.log(wanted) / np.log(target))
     return st.lo, rng, g
 
 
@@ -170,8 +176,13 @@ def render(
     tuning: Tuning | None = None,
     crop: bool = True,
     roll_exposure: RollExposure | None = None,
+    skip_clipped: bool = False,
 ) -> tuple[np.ndarray, dict]:
-    """Linear scan -> display-ready positive (sRGB-encoded floats in [0, 1])."""
+    """Linear scan -> display-ready positive (sRGB-encoded floats in [0, 1]).
+
+    skip_clipped: leave clipped channels out of a B&W mix. Only right when
+    base_rgb is the true film base, not the clip level.
+    """
     tuning = tuning or Tuning()
     info: dict = {}
 
@@ -181,7 +192,10 @@ def render(
     # 2. channel alignment (colour) or channel mix (B&W)
     if rendering.film_class == "color" and alignment is None:
         alignment = channel_alignment(d, box, tuning)
-    a = align(d, rendering.film_class, alignment)
+    if rendering.film_class == "bw" and skip_clipped:
+        a = an.mono_density(d, img >= an.CLIP, BW_MIX)[..., None]
+    else:
+        a = align(d, rendering.film_class, alignment)
     info["alignment"] = alignment.source if rendering.film_class == "color" else "mono"
     del d
     px = an.box_pixels(a, box)
@@ -356,7 +370,9 @@ class _FrameInfo:
     detection: an.FrameDetection
     absd: np.ndarray     # subsampled -log10(scan): density for any base is absd + log10(base)
     clipped: np.ndarray  # subsampled clip mask
+    exposure: float | None  # camera exposure of the scan (see io.read_exposure)
     thumb: np.ndarray    # small sRGB preview (uint8, BGR) for frames_check.jpg
+    small: np.ndarray | None = None  # averaged-down linear scan, only for auto_rotate
     box: tuple = ()      # final crop after roll reconciliation
     box_source: str = "detected"
 
@@ -383,6 +399,37 @@ def decide_base(estimates: list[an.BaseEstimate]) -> tuple[np.ndarray, bool]:
     if clipped >= CLIPPED_BASE_SURE or (clipped >= CLIPPED_BASE_MIN and spread > 1.3):
         return np.ones(3, dtype=np.float32), True
     return np.median(rgbs, axis=0).astype(np.float32), False
+
+
+# Scans whose camera exposure differs by more than this (stops) were not shot at a fixed exposure.
+EXPOSURE_VARIES = 0.1
+BASE_AGREE = 0.15   # stops: frames whose base per unit of exposure agrees this well show the same film
+
+
+def base_per_exposure(estimates: list[an.BaseEstimate], exposures: list[float | None]) -> np.ndarray | None:
+    """Film-base colour per unit of camera exposure, for a roll scanned with auto exposure.
+
+    The film and the light are the same for every frame, so clear film divided by
+    the exposure is a constant of the roll. Frames whose border is clipped (or
+    that measured a patch of picture) give too *low* a value, never too high:
+    nothing on the film is clearer than its base. So the highest value that
+    enough frames agree on is the base, and it also holds for the frames where
+    it could not be measured.
+
+    None when the exposures are unknown or equal, or too few frames agree.
+    """
+    if len(estimates) < 3 or any(e is None for e in exposures):
+        return None
+    stops = np.log2(np.array(exposures, dtype=np.float64))
+    if stops.max() - stops.min() <= EXPOSURE_VARIES:
+        return None
+    rates = np.stack([e.rgb for e in estimates]) / np.array(exposures)[:, None]
+    g = np.log2(np.maximum(rates[:, 1], 1e-9))
+    need = max(3, int(np.ceil(0.2 * len(g))))
+    agreed = [v for v in g if (np.abs(g - v) <= BASE_AGREE).sum() >= need]
+    if not agreed:
+        return None
+    return np.median(rates[np.abs(g - max(agreed)) <= BASE_AGREE], axis=0).astype(np.float32)
 
 
 def reconcile_frames(
@@ -441,6 +488,15 @@ def _thumbnail(img: np.ndarray, width: int = 320) -> np.ndarray:
     step = max(1, img.shape[1] // width)
     prev = tone.srgb_preview(img[::step, ::step])
     return np.ascontiguousarray((prev * 255).astype(np.uint8)[:, :, ::-1])
+
+
+def _shrink(img: np.ndarray, long_side: int = 1000) -> np.ndarray:
+    """Averaged-down copy: enough to see what the picture shows, with little grain."""
+    import cv2
+
+    h, w = img.shape[:2]
+    s = min(1.0, long_side / max(h, w))
+    return cv2.resize(img, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
 
 
 def write_frames_check(frames: list[_FrameInfo], path: Path, cols: int = 6) -> None:
@@ -525,7 +581,8 @@ def convert_roll(
         small = img[::S, ::S]
         frames.append(_FrameInfo(p, base, det,
                                  -np.log10(np.maximum(small, 1e-5)).astype(np.float32),
-                                 an.clipped_mask(small), _thumbnail(img)))
+                                 an.clipped_mask(small), io.read_exposure(p), _thumbnail(img),
+                                 _shrink(img) if upright else None))
         log(f"  measured {p.name}: " + ("" if positive else f"base {np.round(base.rgb, 4)}  ")
             + f"frame {np.round(det.box, 3)}"
             + ("" if det.reliable else "  (unsure)"))
@@ -538,6 +595,26 @@ def convert_roll(
         roll_base, base_clipped = fixed_base.rgb, False
     else:
         roll_base, base_clipped = decide_base([f.base for f in frames])
+
+    # scans shot with auto exposure: every frame has its own base brightness
+    exposures = [f.exposure for f in frames]
+    known = [e for e in exposures if e is not None]
+    varies = len(known) > 1 and np.log2(max(known) / min(known)) > EXPOSURE_VARIES
+    base_rate = None
+    if varies:
+        if fixed_base:
+            blank = io.read_exposure(settings.base_from)
+            if blank and len(known) == len(frames):
+                base_rate = fixed_base.rgb / blank
+        elif not positive:
+            base_rate = base_per_exposure([f.base for f in frames], exposures)
+        spread = f"the scans were not shot at one fixed exposure ({np.log2(max(known) / min(known)):.1f} stops apart)"
+        if base_rate is not None:
+            base_clipped = False
+            roll_notes.append(spread + "; corrected from the camera's exposure data")
+        else:
+            roll_notes.append(spread + "; scan with manual exposure for reliable results")
+        log("  note: " + roll_notes[-1])
     if base_clipped:
         roll_notes.append(
             "the clear film is clipped in the scans, so the film base could not be measured; "
@@ -548,7 +625,8 @@ def convert_roll(
         film_class = chosen.film_class
     else:
         film_class = an.classify_film(
-            np.median(np.stack([f.base.rgb for f in frames]), axis=0) if base_clipped else roll_base)
+            np.median(np.stack([f.base.rgb for f in frames]), axis=0) if base_clipped
+            else roll_base if base_rate is None else base_rate)
 
     boxes, sources = reconcile_frames([f.detection for f in frames])
     for f, box, src in zip(frames, boxes, sources):
@@ -581,6 +659,8 @@ def convert_roll(
     colour = profile.film_class == "color"
 
     def frame_base(f: _FrameInfo) -> np.ndarray:
+        if base_rate is not None:
+            return (base_rate * f.exposure).astype(np.float32)
         if use_roll or base_clipped or fixed_base:
             return roll_base
         return f.base.rgb
@@ -589,8 +669,11 @@ def convert_roll(
     frame_px = []
     for f in frames:
         ys, xs = an.box_slice(f.absd.shape, f.box)
-        px = f.absd[ys, xs].reshape(-1, 3) + np.log10(frame_base(f))
-        frame_px.append(np.maximum(px, 0.0))
+        scan_d = f.absd[ys, xs].reshape(-1, 3)
+        px = np.maximum(scan_d + np.log10(frame_base(f)), 0.0)
+        if base_rate is not None and not colour:  # same channel choice as render(skip_clipped=True)
+            px = np.repeat(an.mono_density(px, scan_d <= -np.log10(an.CLIP), BW_MIX)[:, None], 3, axis=1)
+        frame_px.append(px)
     slide_whites, slide_range = None, 0.0
     if positive:
         clips = []
@@ -614,19 +697,28 @@ def convert_roll(
         mid = float(np.median([(s.med - s.lo) / rng for s in stats]))
         roll_exposure = RollExposure(rng, mid)
 
+    def finish(i: int, img: np.ndarray, crop: bool) -> tuple[np.ndarray, np.ndarray, dict]:
+        """Frame i rendered with the roll's numbers: (base, picture, info)."""
+        f = frames[i]
+        if positive:
+            white_d = slide_whites[i]
+            return (np.power(10.0, -white_d),
+                    *render_positive(img, white_d, f.box, rendering, slide_range, tuning, crop))
+        base = frame_base(f)
+        return (base, *render(img, base, f.box, rendering, roll_alignment, tuning, crop, roll_exposure,
+                              skip_clipped=base_rate is not None))
+
+    # ---- which way is up: judged on small cropped renders, so the whole roll can be compared first
+    turns = None
+    if upright:
+        turns = orient.decide_turns([upright.predict(finish(i, f.small, True)[1]) for i, f in enumerate(frames)])
+        for f in frames:
+            f.small = None
+
     # ---- pass 2: render
     reports = []
-    for f in frames:
-        img = load(f.path, preview)
-        if positive:
-            white_d = slide_whites[len(reports)]
-            base = np.power(10.0, -white_d)
-            out, info = render_positive(img, white_d, f.box, rendering, slide_range, tuning, settings.crop)
-        else:
-            base = frame_base(f)
-            out, info = render(img, base, f.box, rendering, roll_alignment, tuning,
-                               settings.crop, roll_exposure)
-        del img
+    for i, f in enumerate(frames):
+        base, out, info = finish(i, load(f.path, preview), settings.crop)
         ys, xs = an.box_slice(f.clipped.shape, f.box)
         clip_pct = float(f.clipped[ys, xs].mean())
         frame_notes = [] if base_clipped else list(f.base.notes)
@@ -636,15 +728,14 @@ def convert_roll(
             lost = "brightest highlights print as flat white" if positive else \
                 "thinnest shadows print as flat black"
             frame_notes.append(f"{100 * clip_pct:.1f}% of the picture is clipped in the scan ({lost})")
-        rotation, confidence = 0, None
-        if upright:
-            # judge the picture only: with --no-crop the output still has the film border
-            view = out if settings.crop else out[an.box_slice(out.shape, f.box)]
-            rotation, confidence = upright.predict(view)
-            if confidence < orient.MIN_CONFIDENCE:
-                rotation = 0
-                frame_notes.append(f"not rotated: unsure which way is up (confidence {confidence:.2f})")
-            out = orient.rotate(out, rotation)
+        turn = turns[i] if turns else None
+        if turn:
+            out = orient.rotate(out, turn.degrees)
+            if turn.source == "roll":
+                frame_notes.append(f"unsure which way is up (confidence {turn.confidence:.2f}); "
+                                   "turned to fit the rest of the roll, please check")
+            elif turn.source == "unsure":
+                frame_notes.append(f"not rotated: unsure which way is up (confidence {turn.confidence:.2f})")
         stem = f.path.stem
         if jpeg or preview:
             io.save_jpeg(out_dir / f"{stem}_pos.jpg", out)
@@ -653,20 +744,23 @@ def convert_roll(
         rep = FrameReport(
             file=f.path.name, film=profile.key, film_class=profile.film_class,
             base_rgb=[float(v) for v in base],
-            base_method="clipped" if base_clipped else f.base.method, box=f.box,
+            base_method="clipped" if base_clipped else "exposure" if base_rate is not None else f.base.method,
+            box=f.box, scan_exposure=f.exposure,
             positive=positive,
             box_source=f.box_source, scan_clipped_pct=round(100 * clip_pct, 2),
             alignment=info["alignment"], density_range=round(info["density_range"], 3),
             midtone_gamma=round(info["midtone_gamma"], 3), contrast_k=round(rendering.k, 2),
-            rotation=rotation,
-            rotation_confidence=None if confidence is None else round(confidence, 3),
+            rotation=turn.degrees if turn else 0,
+            rotation_confidence=round(turn.confidence, 3) if turn else None,
+            rotation_source=turn.source if turn else None,
             notes=frame_notes + roll_notes,
         )
         reports.append(rep)
         turned = ""
-        if upright:
-            turned = (", not rotated: unsure which way is up" if confidence < orient.MIN_CONFIDENCE
-                      else f", rotated {rotation}° clockwise" if rotation else ", already upright")
+        if turn:
+            turned = (", not rotated: unsure which way is up" if turn.source == "unsure"
+                      else f", rotated {turn.degrees}° clockwise" if turn.degrees else ", already upright")
+            turned += " (unsure, follows the roll)" if turn.source == "roll" else ""
         log(f"  wrote {stem}_pos  (range {rep.density_range}, midtone gamma {rep.midtone_gamma}{turned})")
 
     (out_dir / "negconv_log.json").write_text(

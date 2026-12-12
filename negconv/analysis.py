@@ -138,6 +138,19 @@ def to_density(img: np.ndarray, base_rgb: np.ndarray) -> np.ndarray:
     return d
 
 
+def mono_density(d: np.ndarray, clipped: np.ndarray, mix: np.ndarray) -> np.ndarray:
+    """One density from three channels of a B&W film, using only channels that did not clip.
+
+    Silver is neutral, so with the right base colour every channel measures the
+    same density. The scanning light is not neutral: red usually clips first while
+    blue still holds the detail. A clipped channel is left out; where all three
+    clip, the last one to clip gives the closest bound (the lowest density).
+    """
+    w = mix * ~clipped
+    total = w.sum(axis=-1)
+    return np.where(total > 0, (d * w).sum(axis=-1) / np.maximum(total, 1e-6), d.min(axis=-1)).astype(np.float32)
+
+
 def clipped_mask(img: np.ndarray) -> np.ndarray:
     """Pixels at sensor maximum in any channel."""
     return img.max(axis=2) >= CLIP

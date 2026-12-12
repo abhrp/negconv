@@ -252,6 +252,77 @@ def test_every_profile_loads_and_resolves():
         assert find_profile(profiles, query).key == key
 
 
+# ----------------------------------------------------------------------------- auto-exposed scans
+
+def _exposure_roll(folder: Path, monkeypatch, stock, levels):
+    """The same six negatives, each scanned so that clear film reads `level` in red (> 1 clips)."""
+    folder.mkdir(parents=True)
+    # B&W film is neutral but the light is warm, as on real scans: red clips first, blue last
+    light = -np.log10([1.0, 1.0, 1.0] if stock.color else [1.0, 0.7, 0.5]).astype(np.float32)
+    exposures = {}
+    for i, level in enumerate(levels):
+        scene, _ = fs.scene_from_photo(PHOTOS[i % 3](), H, W, checker=False)
+        img, *_ = fs.scan(fs.expose(scene, stock) + light, fs.film_base(stock) + light,
+                          rng=np.random.default_rng(i), brightest_base=level, layout="holder")
+        path = folder / f"frame{i + 1:02d}.tif"
+        fs.write_scan(path, img)
+        exposures[path] = level / 40.0          # clear film reads 40 per second of exposure
+    monkeypatch.setattr(pl.io, "read_exposure", lambda p: exposures.get(Path(p)))
+    return sorted(folder.glob("*.tif"))
+
+
+@pytest.mark.parametrize("stock, film", [(fs.COLOR_NEG, "generic-color"), (fs.BW_NEG, "hp5")])
+def test_auto_exposed_scans_match_fixed_exposure(tmp_path, monkeypatch, stock, film):
+    """Scans up to 1.6 stops apart, some clipped: same pictures as a roll scanned at one exposure."""
+    import cv2
+
+    quiet, st = (lambda s: None), pl.Settings(film=film, sharpness="soft")
+    fixed = _exposure_roll(tmp_path / "fixed", monkeypatch, stock, [0.6] * 6)
+    ref = pl.convert_roll(fixed, tmp_path / "ref", st, log=quiet)
+    assert all(r.base_method != "exposure" for r in ref)         # equal exposures: nothing to correct
+    varied = _exposure_roll(tmp_path / "varied", monkeypatch, stock, [0.6, 0.4, 0.9, 1.2, 0.5, 1.2])
+    reports = pl.convert_roll(varied, tmp_path / "out", st, log=quiet)
+    assert all(r.base_method == "exposure" for r in reports)
+    assert any("not shot at one fixed exposure" in n for n in reports[0].notes)
+    monkeypatch.setattr(pl.io, "read_exposure", lambda p: None)  # no exposure data: can't correct
+    pl.convert_roll(varied, tmp_path / "blind", st, log=quiet)
+
+    def error(folder, i):
+        a, b = (tifffile.imread(tmp_path / d / f"frame{i + 1:02d}_pos.tif") / 65535.0 for d in ("ref", folder))
+        h, w = min(a.shape[0], b.shape[0]), min(a.shape[1], b.shape[1])
+        blur = lambda x: cv2.GaussianBlur(x[:h, :w].astype(np.float32), (0, 0), 6)
+        return float(np.abs(blur(a) - blur(b)).mean())
+
+    corrected, blind = ([error(d, i) for i in range(6)] for d in ("out", "blind"))
+    assert max(corrected) < 0.03, (corrected, blind)
+    assert max(blind) > 2 * max(corrected), (corrected, blind)
+
+
+def test_base_per_exposure_takes_the_clearest_agreement():
+    est = lambda g: an.BaseEstimate(np.array([1.4 * g, g, 0.7 * g], np.float32), 0.1, "plateau")
+    t = [1 / 100, 1 / 90, 1 / 110, 1 / 25, 1 / 8, 1 / 8, 1 / 8]
+    g = [0.36, 0.41, 0.33, 0.30, 0.40, 0.41, 0.40]               # ~36/s; the long ones clipped (picture measured)
+    rate = pl.base_per_exposure([est(v) for v in g], t)
+    assert np.allclose(rate, [1.4 * 36.5, 36.5, 0.7 * 36.5], rtol=0.05)
+    assert pl.base_per_exposure([est(0.36)] * 4, [0.01] * 4) is None                # fixed exposure
+    assert pl.base_per_exposure([est(0.36)] * 4, [0.01, 0.02, None, 0.01]) is None  # unknown exposure
+    assert pl.base_per_exposure([est(0.4)] * 4, [0.01, 0.02, 0.04, 0.08]) is None   # no agreement
+
+
+def test_mono_density_ignores_clipped_channels():
+    d = np.array([[0.10, 0.30, 0.30], [0.30, 0.30, 0.30], [0.12, 0.08, 0.02]], np.float32)
+    clipped = np.array([[True, False, False], [False] * 3, [True] * 3])
+    assert np.allclose(an.mono_density(d, clipped, pl.BW_MIX), [0.30, 0.30, 0.02])
+
+
+def test_exposure_works_when_auto_exposure_is_at_its_limit():
+    look = lambda ev: resolve(load_profiles()["hp5"], exposure=ev)
+    night = pl.ExposureStats(0.0, 1.6, 0.05)                     # nearly all black: auto hits its limit
+    roll = pl.RollExposure(1.6, 0.03)
+    g = [pl.plan_exposure(night, roll, look(ev), pl.Tuning())[2] for ev in (-1, 0, 1)]
+    assert g[1] == pytest.approx(0.6) and g[0] > g[1] > g[2], g
+
+
 # ----------------------------------------------------------------------------- slides (E-6)
 
 LIGHT_CAST = np.array([1.08, 1.0, 0.85], np.float32)  # a warm scanning light
@@ -354,6 +425,15 @@ class _FakeUpright:
         return next(self._answers)
 
 
+def _p(turn: int, confidence: float, second: int | None = None) -> np.ndarray:
+    """Model answer: `turn` degrees with this confidence, most of the rest on `second`."""
+    p = np.full(4, (1 - confidence) / 3 if second is None else 0.02)
+    if second is not None:
+        p[second // 90] = 1 - confidence - 0.04
+    p[turn // 90] = confidence
+    return p
+
+
 def _fake_upright(monkeypatch, answers):
     monkeypatch.setattr(_FakeUpright, "answers", answers)
     monkeypatch.setattr(_FakeUpright, "seen", [])
@@ -365,27 +445,40 @@ def test_auto_rotate_turns_output_only_when_sure(tmp_path, monkeypatch, stock, f
     _write_roll(tmp_path / "roll", stock=stock)
     files = sorted((tmp_path / "roll").glob("*.tif"))
     plain = pl.convert_roll(files, tmp_path / "plain", pl.Settings(film=film), log=lambda s: None)
-    _fake_upright(monkeypatch, [(90, 0.95), (180, 0.95), (270, 0.60)])
+    _fake_upright(monkeypatch, [_p(90, 0.95), _p(180, 0.95), _p(270, 0.60)])
     reports = pl.convert_roll(files, tmp_path / "up", pl.Settings(film=film, auto_rotate=True), log=lambda s: None)
     before, after = ([tifffile.imread(tmp_path / d / f"frame{i:02d}_pos.tif") for i in (1, 2, 3)] for d in ("plain", "up"))
     assert np.array_equal(after[0], np.rot90(before[0], -1))     # 90 clockwise, pixels untouched
     assert np.array_equal(after[1], np.rot90(before[1], 2))
-    assert np.array_equal(after[2], before[2])                   # 0.60: unsure, left alone
+    assert np.array_equal(after[2], before[2])                   # 0.60 and too few votes: left alone
     assert [r.rotation for r in reports] == [90, 180, 0]
-    assert [r.rotation_confidence for r in reports] == [0.95, 0.95, 0.6]
+    assert [r.rotation_source for r in reports] == ["model", "model", "unsure"]
     assert any("unsure which way is up" in n for n in reports[2].notes)
     assert all(r.rotation == 0 and r.rotation_confidence is None for r in plain)
 
 
+def test_unsure_frames_follow_the_roll():
+    roll = [_p(180, 0.92)] * 4 + [_p(270, 0.92)] * 3
+    turns = orient.decide_turns(roll + [
+        _p(0, 0.60, second=180),    # nothing on this roll is upright as scanned
+        _p(270, 0.70),              # agrees with the roll's portrait frames
+        _p(90, 0.95),               # sure: stands, even if it is the only one
+    ])
+    assert [t.degrees for t in turns[-3:]] == [180, 270, 90]
+    assert [t.source for t in turns[-3:]] == ["roll", "roll", "model"]
+    few = orient.decide_turns(roll[:4] + [_p(0, 0.60, second=180)])[-1]
+    assert (few.degrees, few.source) == (0, "unsure")
+
+
 def test_auto_rotate_judges_the_picture_not_the_border(tmp_path, monkeypatch):
     _write_roll(tmp_path / "roll")
-    _fake_upright(monkeypatch, [(90, 0.95)] * 3)
+    _fake_upright(monkeypatch, [_p(90, 0.95)] * 3)
     reports = pl.convert_roll(sorted((tmp_path / "roll").glob("*.tif")), tmp_path / "out",
                               pl.Settings(auto_rotate=True, crop=False), log=lambda s: None)
     full = (int(H * 1.5), int(W * 1.25))
     for rep, seen in zip(reports, _FakeUpright.seen):
-        ys, xs = an.box_slice(full, rep.box)
-        assert seen[:2] == (ys.stop - ys.start, xs.stop - xs.start)
+        t, b, l, r = rep.box
+        assert abs(seen[1] / seen[0] - (r - l) * full[1] / ((b - t) * full[0])) < 0.02
     assert tifffile.imread(tmp_path / "out" / "frame01_pos.tif").shape[:2] == full[::-1]  # border kept, turned
 
 
@@ -435,8 +528,8 @@ def test_real_orientation_model_on_converted_frames(tmp_path, stock):
     for f in sorted((tmp_path / "out").glob("*_pos.tif")):
         upright = tifffile.imread(f) / 65535.0
         for turned in (0, 90, 180, 270):                         # scanned turned clockwise by this much
-            fix, confidence = model.predict(orient.rotate(upright, turned))
-            assert (turned + fix) % 360 == 0 and confidence >= orient.MIN_CONFIDENCE, (f.name, turned, fix, confidence)
+            p = model.predict(orient.rotate(upright, turned))
+            assert (turned + 90 * p.argmax()) % 360 == 0 and p.max() >= orient.MIN_CONFIDENCE, (f.name, turned, p)
 
 
 # ----------------------------------------------------------------------------- CLI

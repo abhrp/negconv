@@ -80,6 +80,25 @@ def load_linear(
     raise ValueError(f"Unsupported file type: {path.name}")
 
 
+def read_exposure(path: str | Path) -> float | None:
+    """How much light the camera let in for this scan (seconds x ISO / 100 / f-number^2), or None.
+
+    Only ratios between scans of one roll mean anything. Adapted lenses report no
+    aperture; it is then left out, which is right as long as it was not changed.
+    """
+    if Path(path).suffix.lower() not in RAW_EXTS:
+        return None
+    import rawpy
+
+    with rawpy.imread(str(path)) as raw:
+        other = getattr(raw, "other", None)  # rawpy >= 0.27
+    if other is None or not other.shutter_speed or other.shutter_speed <= 0:
+        return None
+    iso = other.iso_speed if other.iso_speed and other.iso_speed > 0 else 100.0
+    f_number = other.aperture if other.aperture and other.aperture > 0 else 1.0
+    return float(other.shutter_speed * iso / 100.0 / f_number**2)
+
+
 def save_tiff16(path: str | Path, img: np.ndarray) -> None:
     """Write a 16-bit TIFF (RGB or greyscale), values already display-encoded."""
     import tifffile

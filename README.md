@@ -57,9 +57,10 @@ negconv ~/scans/roll-042 --auto-rotate   # or "auto_rotate": true in roll.json
 ```
 
 A small pretrained model looks at each finished picture and finds which way is up; negconv then turns
-it in exact quarter turns, so no pixel is resampled. If the model is less than 85 % sure (stars, plain
-sky, textures), the picture is left as scanned and the log says so. Each frame's turn and confidence are in
-`negconv_log.json`. It does not notice film scanned from the wrong side (mirrored).
+it in exact quarter turns, so no pixel is resampled. If the model is less than 85 % sure (night scenes,
+plain sky, textures), the frame follows the rest of the roll, because film goes through the camera the same
+way every time; the log marks these frames for you to check. With fewer than 5 sure frames to go by, it is left as scanned.
+Each frame's turn and confidence are in `negconv_log.json`. It does not notice film scanned from the wrong side (mirrored).
 
 The model is downloaded from Hugging Face on first use (81 MB, checksum verified) to `~/.negconv/models/`.
 Everything runs on your computer; your pictures are not uploaded. Model:
@@ -93,7 +94,9 @@ clipping**; light through sprocket holes may clip.
 ## Scanning so the automation works
 
 - **RAW, manual exposure, fixed white balance for the whole roll.** The software
-  measures the roll as a set; changing exposure between frames breaks that.
+  measures the roll as a set. If the camera changed the exposure anyway (aperture priority), negconv
+  reads each RAW's shutter speed and ISO and corrects for it, as long as light and aperture stayed the
+  same; the log says so. Over-exposed scans still lose shadow detail that no correction brings back.
 - **Expose so the clear film base is about 1 stop below clipping.** Check the camera's
   histogram or highlight warning on the clear border between frames: it must not clip.
   Light through sprocket holes may clip; that is ignored. If the clear film itself is clipped,

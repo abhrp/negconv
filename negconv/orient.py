@@ -1,7 +1,7 @@
 """Which way is up: an optional pretrained model that finds each picture's rotation.
 
-It only *measures* (0, 90, 180 or 270 degrees and a confidence); the pixels are
-turned in exact quarter turns, never resampled. Needs `pip install -e ".[ml]"`.
+It only *measures* (how likely each quarter turn is); the roll helps where one
+picture is not enough (decide_turns), and the pixels are turned in exact quarter turns, never resampled. Needs `pip install -e ".[ml]"`.
 The model is downloaded once; pictures are never sent anywhere.
 
 Model: DuarteBarbosa/deep-image-orientation-detection (EfficientNetV2-S, MIT licence).
@@ -12,6 +12,7 @@ import hashlib
 import os
 import tempfile
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -23,8 +24,10 @@ MODEL_URL = ("https://huggingface.co/DuarteBarbosa/deep-image-orientation-detect
 MODEL_SHA256 = "cffe911c1dff47fbfbbd90110aaab9c07134645c460d35b3ae8832079bea91ba"
 MODEL_DIR = Path.home() / ".negconv" / "models"
 
-# Below this the picture has no clear "up" (sky, stars, texture) and is left alone.
+# Below this the picture alone does not show which way is up (sky, stars, night scenes).
 MIN_CONFIDENCE = 0.85
+# Unsure frames follow the roll once this many other frames were sure.
+MIN_VOTES = 5
 
 _RESIZE, _INPUT = 416, 384  # the model's own preprocessing: resize, then centre crop
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -78,8 +81,8 @@ class OrientationModel:
         self._session = ort.InferenceSession(str(model_path(log)), providers=["CPUExecutionProvider"])
         self._input = self._session.get_inputs()[0].name
 
-    def predict(self, img: np.ndarray) -> tuple[int, float]:
-        """Clockwise turn (0, 90, 180, 270) that puts a finished picture upright, and the confidence.
+    def predict(self, img: np.ndarray) -> np.ndarray:
+        """Probability that a finished picture needs a clockwise turn of 0, 90, 180, 270 degrees.
 
         `img` is display-encoded [0, 1], (H, W, 3) or (H, W).
         """
@@ -93,9 +96,37 @@ class OrientationModel:
         x = (small[m: m + _INPUT, m: m + _INPUT] - _MEAN) / _STD
         logits = self._session.run(None, {self._input: x.transpose(2, 0, 1)[None].astype(np.float32)})[0][0]
         p = np.exp(logits - logits.max())
-        p /= p.sum()
-        best = int(p.argmax())
-        return 90 * best, float(p[best])
+        return p / p.sum()
+
+
+@dataclass
+class Turn:
+    degrees: int        # clockwise
+    confidence: float   # the model's own confidence in its first choice
+    source: str         # "model", "roll" (unsure, so weighed with the rest of the roll) or "unsure" (not turned)
+
+
+def decide_turns(probabilities: list[np.ndarray]) -> list[Turn]:
+    """One turn per frame from the model's answers for a whole roll.
+
+    A sure answer stands. Film goes through camera and scanner the same way every
+    time, so landscape frames of a roll share one turn, and portrait frames
+    usually one other. An unsure frame therefore weighs its probabilities by how
+    often the sure frames needed each turn. Without enough sure frames it is
+    left as scanned.
+    """
+    best = [int(p.argmax()) for p in probabilities]
+    sure = [float(p.max()) >= MIN_CONFIDENCE for p in probabilities]
+    votes = np.bincount([b for b, s in zip(best, sure) if s], minlength=4).astype(float)
+    turns = []
+    for p, b, s in zip(probabilities, best, sure):
+        if s:
+            turns.append(Turn(90 * b, float(p.max()), "model"))
+        elif votes.sum() >= MIN_VOTES:
+            turns.append(Turn(90 * int((p * (votes + 0.5)).argmax()), float(p.max()), "roll"))
+        else:
+            turns.append(Turn(0, float(p.max()), "unsure"))
+    return turns
 
 
 def rotate(img: np.ndarray, degrees_cw: int) -> np.ndarray:

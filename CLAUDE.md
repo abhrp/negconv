@@ -5,8 +5,8 @@ Guidance for Claude Code when working in this repository. User-facing docs live 
 ## What this is
 
 `negconv`: Python CLI that converts camera scans (RAW) of film negatives into finished
-16-bit TIFF positives, processing a whole roll at once. Slide film (E-6, B&W reversal) is handled by profiles with `"positive": true`. Working prototype, **validated only on
-simulated negatives** (`tests/filmsim.py`), not real scans yet.
+16-bit TIFF positives, processing a whole roll at once. Slide film (E-6, B&W reversal) is handled by profiles with `"positive": true`. Working prototype. Tests use
+simulated negatives (`tests/filmsim.py`); checked by eye on one real roll so far (T-Max P3200, Fujifilm RAF), no real colour or slide roll yet.
 
 ## Commands
 
@@ -54,9 +54,12 @@ Each stage is a small, separately testable function on purpose: it maps 1:1 to a
 - **Crops come from the clear film border, not from pixel density.** Scene shadows (pushed/under-exposed film) can be as thin as clear film, so classifying pixels as picture vs border produced half-frame crops on a real Tri-X roll. `detect_frame` walks out from the centre to the first run of rows/columns that are >= 97 % clear (near base density or clipped). `find_frame` tries "clear = near measured base" and "clear = near clip level" and keeps the reading that finds more sides (tie: larger box).
 - **Crops are reconciled across the roll** (`reconcile_frames`): the frame size per axis is the value most frames agree on (ties → larger); outliers keep their edge nearest the roll's and get the roll's size, or the roll's position if no edge is trustworthy. `FrameReport.box_source` records `detected` vs `roll`.
 - **A clipped film base is detected, not guessed** (`decide_base`): if the clear film clips in the scans, the base is set to the clip level (1.0) and the log says so. Using a bright picture patch as "base" would flatten all thinner areas to zero density.
+- **Auto-exposed scans are corrected from EXIF** (`base_per_exposure`): clear film / camera exposure is a constant of the roll, so each frame's base = roll rate x its exposure, even where the border clipped. The rate is the *highest* value enough frames agree on, since clipped or picture patches only read too low. Only used when exposures differ; RAW only; assumes constant light and aperture. Slides only get a warning.
+- **B&W from unclipped channels** (`mono_density`): red clips first under a warm light. Only valid when the base is the true base, so only on the EXIF path, not when the base is set to the clip level.
+- **`--exposure` is applied after the auto-exposure limits**, so it always has an effect.
 - **Slides are reproduced, not reinterpreted** (`render_positive`). Default contrast is k = 0 with the slide's own density range (resolve subtracts the `normal` preset's k for positive profiles), no auto exposure, white = roll's brightest highlight (shared level, so dark slides stay dark), only the light's cast is removed. The negative path must stay untouched by slide changes.
 - **Slide crops come from a black border** (`find_frame_positive`): border = darker than 1 % of the brightest light, or clipped (sprocket holes). The image is averaged down, not subsampled, because the border is at the noise floor.
-- **ML measures or repairs; it never does the conversion.** Models are optional (`ml` extra, imported lazily, off by default), run locally, are pinned by revision and SHA-256, and log what they decided with a confidence. Unsure = leave the picture alone (`orient.MIN_CONFIDENCE`). Check each model's licence: several film/white-balance models are non-commercial or all rights reserved.
+- **ML measures or repairs; it never does the conversion.** Models are optional (`ml` extra, imported lazily, off by default), run locally, are pinned by revision and SHA-256, and log what they decided with a confidence. Unsure = follow the roll if enough frames are sure, and mark it for checking; otherwise leave the picture alone (`orient.decide_turns`). Check each model's licence: several film/white-balance models are non-commercial or all rights reserved.
 
 ## Working conventions
 
