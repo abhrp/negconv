@@ -35,6 +35,33 @@ class Stock:
 
 
 COLOR_NEG = Stock()
+
+
+@dataclass
+class SlideStock:
+    """Reversal (slide) film: a positive with high contrast. Unexposed film is black (dmax)."""
+    color: bool = True
+    dmin: tuple = (0.16, 0.18, 0.22)    # clearest highlight, slightly tinted
+    dmax: float = 3.3
+    gamma: float = 1.7                  # |slope| of density vs log exposure at the midtones
+    mid_shift: tuple = (0.0, 0.02, -0.02)  # per-channel speed differences
+
+
+SLIDE = SlideStock()
+BW_SLIDE = SlideStock(color=False, dmin=(0.18, 0.18, 0.18), mid_shift=(0, 0, 0))
+
+
+def expose_slide(scene: np.ndarray, stock: SlideStock, ev: float = 0.0) -> np.ndarray:
+    """Scene light -> slide density (H, W, 3). Brighter scene = thinner film."""
+    if not stock.color:
+        lum = scene @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+        scene = np.repeat(lum[..., None], 3, axis=2)
+    logE = np.log10(np.maximum(scene * (2.0 ** ev), 1e-6))
+    dmin = np.array(stock.dmin, np.float32)
+    span = stock.dmax - dmin
+    a = 4.0 * stock.gamma / span                     # logistic slope giving `gamma` at the midpoint
+    mid = np.log10(0.18) - 0.4 + np.array(stock.mid_shift, np.float32)
+    return (dmin + span / (1.0 + np.exp(a * (logE - mid)))).astype(np.float32)
 BW_NEG = Stock(color=False, base=(0.28, 0.28, 0.28), gamma=(0.6, 0.6, 0.6), toe_shift=(0, 0, 0))
 
 
@@ -91,6 +118,7 @@ def scan(
     neighbour: np.ndarray | None = None,
     brightest_base: float = 0.7,
     layout: str = "strip",
+    border_d: float | np.ndarray | None = None,
 ) -> tuple[np.ndarray, tuple[int, int, int, int], np.ndarray]:
     """Place the frame on a light table and 'photograph' it.
 
@@ -100,6 +128,8 @@ def scan(
                      around the frame, then the holder, which is dark but not
                      black (some light gets round it) and has some texture.
     brightest_base > 1 over-exposes the scan so the clear film clips.
+    border_d: density of the strip around the frame (default base_d, i.e. clear
+    film); a slide's unexposed border is black, so pass its dmax.
 
     Returns (scan, frame_box_px, true_base_camera_rgb).
     """
@@ -114,7 +144,7 @@ def scan(
 
     # density canvas: carrier = very dense, strip = base, frame inside
     D = np.full((H, W, 3), 4.0, np.float32)
-    D[strip_top:strip_bot] = base_d
+    D[strip_top:strip_bot] = base_d if border_d is None else border_d
     D[fy0:fy0 + h, fx0:fx0 + w] = density
     # slivers of neighbouring frames left and right
     gap = int(w * 0.03)

@@ -30,6 +30,7 @@ class FilmProfile:
     key: str
     name: str
     film_class: str          # "color" or "bw"
+    positive: bool           # reversal (slide) film: E-6, or B&W reversal
     gamma: float
     min_range: float
     contrast: float
@@ -45,6 +46,7 @@ class FilmProfile:
 class Rendering:
     """Everything the pipeline needs, after film + push/pull + look are combined."""
     film_class: str
+    positive: bool           # slide film: no inversion, the slide's own tones are kept
     gamma: float             # negative gamma after push/pull (for EV maths)
     min_range: float
     k: float                 # paper contrast (S-curve strength)
@@ -87,6 +89,7 @@ def load_profiles(extra: str | Path | None = None) -> dict[str, FilmProfile]:
             key=key,
             name=p["name"],
             film_class=p["class"],
+            positive=bool(p.get("positive", False)),
             gamma=float(p["gamma"]),
             min_range=float(p["min_range"]),
             contrast=float(p["contrast"]),
@@ -136,6 +139,10 @@ def resolve(
         k, print_range = CONTRAST_PRESETS[contrast]
     else:
         k, print_range = float(contrast), DEFAULT_PRINT_RANGE
+    if profile.positive:
+        # A slide already has its contrast: "normal" reproduces it as it is (k = 0),
+        # and print_range is applied relative to the slide's own density range.
+        k -= CONTRAST_PRESETS["normal"][0]
     k = k + profile.contrast + resp.contrast_per_stop * stops
     if k < 0:  # softer than a straight line: take it out of the black depth instead
         print_range = max(1.4, print_range + 0.4 * k)
@@ -150,6 +157,7 @@ def resolve(
 
     return Rendering(
         film_class=profile.film_class,
+        positive=profile.positive,
         gamma=gamma,
         min_range=profile.min_range * (1.0 + resp.gamma_per_stop * stops),
         k=k,

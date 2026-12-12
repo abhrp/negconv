@@ -5,7 +5,7 @@ Guidance for Claude Code when working in this repository. User-facing docs live 
 ## What this is
 
 `negconv`: Python CLI that converts camera scans (RAW) of film negatives into finished
-16-bit TIFF positives, processing a whole roll at once. Working prototype, **validated only on
+16-bit TIFF positives, processing a whole roll at once. Slide film (E-6, B&W reversal) is handled by profiles with `"positive": true`. Working prototype, **validated only on
 simulated negatives** (`tests/filmsim.py`), not real scans yet.
 
 ## Commands
@@ -21,12 +21,12 @@ python -m negconv ...            # same as the console script
 ## Layout
 
 - `negconv/io.py` — load RAW (rawpy/LibRaw) / TIFF as linear float32; save TIFF16 / JPEG.
-- `negconv/analysis.py` — film-base estimate, colour vs B&W classification, picture-area detection (`find_frame` / `detect_frame`), density conversion.
-- `negconv/pipeline.py` — the conversion stages, `Settings` (user options), `Tuning` (internal constants), two-pass `convert_roll`, roll-level `decide_base` / `reconcile_frames`, `frames_check.jpg` contact sheet.
+- `negconv/analysis.py` — film-base estimate, colour vs B&W classification, picture-area detection (`find_frame` / `detect_frame` for negatives, `find_frame_positive` for slides, both via `frame_from_border`), density conversion.
+- `negconv/pipeline.py` — the conversion stages, `Settings` (user options), `Tuning` (internal constants), two-pass `convert_roll`, roll-level `decide_base` / `reconcile_frames`, `frames_check.jpg` contact sheet. Slides: `slide_levels` + `render_positive`.
 - `negconv/tone.py` — paper curve, auto exposure (midtone gamma), saturation, sharpen/soften, sRGB encode.
 - `negconv/profiles.py` + `profiles.json` — film stocks and resolving look settings to numbers. Users can add `~/.negconv/profiles.json`.
 - `negconv/cli.py` — argparse, `roll.json` handling.
-- `tests/filmsim.py` — film + scan simulator (characteristic curves, orange mask, push; `layout="strip"` with sprocket holes, or `layout="holder"` with a thin clear ring; `brightest_base > 1` clips the clear film).
+- `tests/filmsim.py` — film + scan simulator (characteristic curves, orange mask, push; `SLIDE` / `BW_SLIDE` + `expose_slide` for reversal film, `border_d` for a black slide border; `layout="strip"` with sprocket holes, or `layout="holder"` with a thin clear ring; `brightest_base > 1` clips the clear film).
 - `tests/test_pipeline.py` — tests that score output against the simulated originals.
 
 ## Pipeline (pipeline.py)
@@ -52,6 +52,8 @@ Each stage is a small, separately testable function on purpose: it maps 1:1 to a
 - **Crops come from the clear film border, not from pixel density.** Scene shadows (pushed/under-exposed film) can be as thin as clear film, so classifying pixels as picture vs border produced half-frame crops on a real Tri-X roll. `detect_frame` walks out from the centre to the first run of rows/columns that are >= 97 % clear (near base density or clipped). `find_frame` tries "clear = near measured base" and "clear = near clip level" and keeps the reading that finds more sides (tie: larger box).
 - **Crops are reconciled across the roll** (`reconcile_frames`): the frame size per axis is the value most frames agree on (ties → larger); outliers keep their edge nearest the roll's and get the roll's size, or the roll's position if no edge is trustworthy. `FrameReport.box_source` records `detected` vs `roll`.
 - **A clipped film base is detected, not guessed** (`decide_base`): if the clear film clips in the scans, the base is set to the clip level (1.0) and the log says so. Using a bright picture patch as "base" would flatten all thinner areas to zero density.
+- **Slides are reproduced, not reinterpreted** (`render_positive`). Default contrast is k = 0 with the slide's own density range (resolve subtracts the `normal` preset's k for positive profiles), no auto exposure, white = roll's brightest highlight (shared level, so dark slides stay dark), only the light's cast is removed. The negative path must stay untouched by slide changes.
+- **Slide crops come from a black border** (`find_frame_positive`): border = darker than 1 % of the brightest light, or clipped (sprocket holes). The image is averaged down, not subsampled, because the border is at the noise floor.
 
 ## Working conventions
 
@@ -62,4 +64,4 @@ Each stage is a small, separately testable function on purpose: it maps 1:1 to a
 
 ## Not supported yet
 
-Slide film (E-6), dust/scratch removal, rotation, colour calibration matrices. Roadmap in `README.md`: calibrate → real-scan test set → C++ core (pybind11, Python stays the reference) → GUI → extras.
+Slide auto-detection (needs `-f`), dust/scratch removal, rotation, colour calibration matrices. Roadmap in `README.md`: calibrate → real-scan test set → C++ core (pybind11, Python stays the reference) → GUI → extras.

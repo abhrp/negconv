@@ -1,6 +1,6 @@
 # negconv
 
-Automatic film negative → positive conversion for **camera scans**. Point it at a
+Automatic film negative → positive conversion for **camera scans**, and slide (E-6) scanning too. Point it at a
 folder of RAW files from one roll, tell it the film stock (and push/pull if any),
 and it writes finished 16-bit TIFFs.
 
@@ -47,6 +47,31 @@ Outputs go to `<folder>/positives/`, or the folder given with `-o`. Two more fil
   Look at this first if a crop seems wrong.
 - `negconv_log.json` records what was measured and decided for each frame, including the crop
   source and how much of the picture was clipped in the scan.
+
+## Slide film (E-6)
+
+Pick a slide profile and negconv treats the roll as positives instead of inverting it:
+
+```bash
+negconv ~/scans/roll-043 -f velvia50     # or provia100f, e100, astia100f, fomapanr100, scala50 …
+negconv ~/scans/roll-044 -f e6           # generic colour slide
+```
+
+A slide is already the finished picture, so negconv reproduces it rather than reinterpreting it:
+
+- **Tones are the slide's own.** Its contrast is kept as it is (default contrast `normal` = no change),
+  and there is no auto exposure: a slide you under-exposed stays dark. `--exposure` and `--contrast`
+  still work as adjustments on top.
+- **White is the brightest highlight on the roll**, shared by every frame, so a foggy or dark slide
+  is not stretched to white.
+- **Only the scanning light's colour cast is removed**, measured on the highlights across the roll.
+  Velvia stays Velvia.
+- **Crops come from the black border**: unexposed slide film and slide mounts are black, sprocket
+  holes are open light.
+
+There is no auto-detection for slides: without `-f`, negconv assumes a negative. `--base-from` is
+not used (blank slide film is black). Scan slides so the **brightest highlight is just below
+clipping**; light through sprocket holes may clip.
 
 ## Scanning so the automation works
 
@@ -125,7 +150,9 @@ That is the main reason to write a C++ core.
 - Profile numbers are hand-set starting points, not measurements.
 - Inversion runs in camera-native RGB with no colour matrix, so hues are close but not exact
   until you calibrate (step 1 below).
-- No slide film (E-6), no dust/scratch removal, no rotation yet.
+- No dust/scratch removal and no rotation yet. Slides must be selected with `-f` (no auto-detection).
+- Slide white is the roll's brightest highlight, not the film's Dmin (a slide roll has no clear film
+  to measure). A roll with no bright highlights at all prints a little brighter than projected.
 - Per-frame balance (single frames, or `--balance frame`) can drift on scenes dominated
   by one colour. Converting whole rolls avoids this.
 

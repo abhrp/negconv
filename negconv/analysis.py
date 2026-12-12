@@ -198,9 +198,18 @@ def detect_frame(
     clear = d < t_clear
     if clipped is not None:
         clear |= clipped[::step, ::step]
-    h, w = clear.shape
-    col_f = clear[int(h * 0.25): int(h * 0.75)].mean(axis=0)
-    row_f = clear[:, int(w * 0.25): int(w * 0.75)].mean(axis=1)
+    return frame_from_border(clear, inset, line_frac)
+
+
+def frame_from_border(border: np.ndarray, inset: float = 0.01, line_frac: float = 0.97) -> FrameDetection:
+    """Walk out from the centre to the first run of lines that are >= `line_frac` border.
+
+    `border` marks pixels that look like the film border: clear film for a
+    negative, unexposed (black) film or slide mount for a slide.
+    """
+    h, w = border.shape
+    col_f = border[int(h * 0.25): int(h * 0.75)].mean(axis=0)
+    row_f = border[:, int(w * 0.25): int(w * 0.75)].mean(axis=1)
 
     def walk(frac: np.ndarray, direction: int) -> int | None:
         """Index of the first border line met walking from the centre, or None."""
@@ -230,6 +239,37 @@ def detect_frame(
 
     box = (y0 / h + inset, y1 / h - inset, x0 / w + inset, x1 / w - inset)
     return FrameDetection(tuple(float(v) for v in box), found)
+
+
+# A slide border is unexposed film or the mount: at least this much denser than the brightest
+# light in the scan (1 % of it). Light through sprocket holes (clipped) belongs to the border too.
+SLIDE_BORDER_D = 2.0
+
+
+def find_frame_positive(img: np.ndarray) -> FrameDetection:
+    """Picture area of a slide (reversal film) scan.
+
+    The opposite of a negative: unexposed slide film is black, so the gap
+    between frames, the rebate and the mount are the *darkest* parts of the
+    scan, and sprocket holes are open light. The same line test as for
+    negatives then separates border from picture; a scene with large black
+    shadows can fool one side, which the roll reconciliation fixes.
+
+    The border sits at the sensor's noise floor, so the scan is averaged down
+    (not subsampled) and "dark" is measured against the brightest light, not
+    against the darkest pixel (which is just noise).
+    """
+    import cv2
+
+    h, w = img.shape[:2]
+    small = cv2.resize(img, (max(1, w // SAMPLE_STEP), max(1, h // SAMPLE_STEP)),
+                       interpolation=cv2.INTER_AREA)
+    lum = small.mean(axis=2)
+    clipped = clipped_mask(small)
+    unclipped = lum[~clipped]
+    light = float(np.percentile(unclipped if unclipped.size else lum, 99.5))
+    border = (lum < light * 10.0 ** (-SLIDE_BORDER_D)) | clipped
+    return frame_from_border(border)
 
 
 def box_slice(shape: tuple[int, ...], box: tuple[float, float, float, float]):

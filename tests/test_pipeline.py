@@ -232,7 +232,7 @@ def test_profile_lookup_is_forgiving():
     assert find_profile(profiles, "Portra 400").key == "portra400"
     assert find_profile(profiles, "hp5").film_class == "bw"
     with pytest.raises(KeyError):
-        find_profile(profiles, "velvia50")
+        find_profile(profiles, "kodachrome64")  # K-14: not supported
 
 
 def test_every_profile_loads_and_resolves():
@@ -249,6 +249,93 @@ def test_every_profile_loads_and_resolves():
     for query, key in [("Kodacolor 200", "kodacolor200"), ("lady grey", "ladygrey400"),
                        ("XP2", "xp2"), ("LomoChrome Purple", "lomochromepurple")]:
         assert find_profile(profiles, query).key == key
+
+
+# ----------------------------------------------------------------------------- slides (E-6)
+
+LIGHT_CAST = np.array([1.08, 1.0, 0.85], np.float32)  # a warm scanning light
+
+
+def _slide_roll(folder: Path, stock=fs.SLIDE, evs=(0, 0, 0, -1.0, 0)):
+    """Slides on a strip (black unexposed border, sprocket holes) under a warm light.
+
+    Frame 4 is frame 1's photo shot a stop under. Returns (frame box, checker boxes, true densities).
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    photos = [PHOTOS[0], PHOTOS[1], PHOTOS[2], PHOTOS[0], skimage_data.astronaut]
+    truth = []
+    for i, (photo, ev) in enumerate(zip(photos, evs)):
+        scene, b = fs.scene_from_photo(photo(), H, W, checker=(i == 0))
+        if i == 0:
+            boxes = b
+        D = fs.expose_slide(scene, stock, ev)
+        img, fbox, _ = fs.scan(D, np.array(stock.dmin, np.float32), rng=np.random.default_rng(i),
+                               brightest_base=0.6, border_d=stock.dmax)
+        fs.write_scan(folder / f"frame{i + 1:02d}.tif", np.clip(img * LIGHT_CAST, 0, 1))
+        truth.append(D)
+    return fbox, boxes, truth
+
+
+def _convert_slides(roll: Path, out: Path, **kw):
+    reports = pl.convert_roll(sorted(roll.glob("*.tif")), out, pl.Settings(**{"film": "e6", "crop": False, **kw}),
+                              log=lambda s: None)
+    return reports, [tifffile.imread(out / f"frame{i + 1:02d}_pos.tif") / 65535.0 for i in range(len(reports))]
+
+
+def _inner(img, fbox, m=15):
+    return img[fbox[0] + m: fbox[1] - m, fbox[2] + m: fbox[3] - m]
+
+
+def test_slide_frame_detection_finds_the_picture(tmp_path):
+    fbox, _, _ = _slide_roll(tmp_path / "roll")
+    h, w = int(H * 1.5), int(W * 1.25)
+    true = (fbox[0] / h, fbox[1] / h, fbox[2] / w, fbox[3] / w)
+    reports = pl.convert_roll(sorted((tmp_path / "roll").glob("*.tif")), tmp_path / "out",
+                              pl.Settings(film="velvia50"), log=lambda s: None)
+    for rep in reports[:4]:  # frame 5 (astronaut) has a black backdrop; the roll fixes it
+        assert _box_ok(rep.box, true), (rep.file, rep.box, true)
+        assert rep.positive and rep.film == "velvia50"
+
+
+def test_slides_are_reproduced_not_reinterpreted(tmp_path):
+    """Tones match the slide itself, the light's cast is gone, and a dark slide stays dark."""
+    fbox, boxes, truth = _slide_roll(tmp_path / "roll")
+    _, outs = _convert_slides(tmp_path / "roll", tmp_path / "out")
+    for out, D in zip(outs, truth):
+        o = fs.srgb_to_linear(_inner(out, fbox))
+        ref = 10.0 ** -(D[15:-15, 15:-15] - np.array(fs.SLIDE.dmin, np.float32))  # light through the slide
+        sel = (ref > 0.02) & (ref < 0.5)
+        slope = np.polyfit(np.log10(ref[sel]), np.log10(np.maximum(o[sel], 1e-4)), 1)[0]
+        assert 0.95 < slope < 1.05, slope                       # the slide's own contrast, not a new curve
+    greys = _patch_means(outs[0], fbox, boxes, fs.GRAY_PATCHES)
+    spread = greys.max(axis=1) - greys.min(axis=1)
+    assert spread.max() < 0.03, spread                          # warm light removed
+    assert np.all(np.diff(greys.mean(axis=1)) < 0)
+    normal = np.median(fs.srgb_to_linear(_inner(outs[0], fbox)))
+    under = np.median(fs.srgb_to_linear(_inner(outs[3], fbox)))
+    assert under < 0.5 * normal, (under, normal)                # no auto exposure "rescue"
+
+
+def test_slide_exposure_and_contrast(tmp_path):
+    fbox, _, _ = _slide_roll(tmp_path / "roll")
+    lum = lambda o: fs.srgb_to_linear(_inner(o, fbox)).mean(axis=2)
+    _, base = _convert_slides(tmp_path / "roll", tmp_path / "base")
+    _, brighter = _convert_slides(tmp_path / "roll", tmp_path / "ev1", exposure=1.0)
+    _, low = _convert_slides(tmp_path / "roll", tmp_path / "low", contrast="low")
+    _, high = _convert_slides(tmp_path / "roll", tmp_path / "high", contrast="high")
+    b, e, lo, hi = (lum(o[1]) for o in (base, brighter, low, high))
+    assert 1.5 < np.median(e) / np.median(b) < 2.3
+    for x in (lo, hi):
+        assert abs(np.median(x) / np.median(b) - 1.0) < 0.05   # contrast keeps brightness
+    p5 = [np.percentile(x, 5) for x in (lo, b, hi)]
+    assert p5[0] > p5[1] > p5[2], p5                             # harder grade = deeper shadows
+
+
+def test_bw_slides_output_greyscale(tmp_path):
+    _slide_roll(tmp_path / "roll", stock=fs.BW_SLIDE)
+    reports, outs = _convert_slides(tmp_path / "roll", tmp_path / "out", film="fomapanr100")
+    assert all(o.ndim == 2 for o in outs)
+    assert all(r.positive and r.film_class == "bw" for r in reports)
 
 
 # ----------------------------------------------------------------------------- CLI

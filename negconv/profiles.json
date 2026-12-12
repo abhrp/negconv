@@ -1,5 +1,5 @@
 {
-  "_about": "Starting-point film profiles. Values are hand-set approximations, not measurements: calibrate them against your own scans (see README). Push/pull: because every negative's density range is measured, pushing needs only small tonal corrections; the bigger effects are on exposure maths, flat-scene limits and grain-aware sharpening. Units: gamma = slope of the film's characteristic curve; min_range = smallest green density range stretched to full contrast (stops flat scenes being over-stretched); contrast = added to the look's contrast; color_bias = per-channel nudge (R, G, B) after inversion, +R/-B is warmer.",
+  "_about": "Starting-point film profiles. positive = reversal (slide) film: E-6 or B&W reversal; the slide is reproduced as it is, so contrast and saturation are nudges on top of the film's own look and min_range is the smallest slide density range (film black above white). Values are hand-set approximations, not measurements: calibrate them against your own scans (see README). Push/pull: because every negative's density range is measured, pushing needs only small tonal corrections; the bigger effects are on exposure maths, flat-scene limits and grain-aware sharpening. Units: gamma = slope of the film's characteristic curve; min_range = smallest green density range stretched to full contrast (stops flat scenes being over-stretched); contrast = added to the look's contrast; color_bias = per-channel nudge (R, G, B) after inversion, +R/-B is warmer.",
 
   "_defaults": {
     "name": "Generic",
@@ -10,6 +10,7 @@
     "saturation": 1.0,
     "color_bias": [0.0, 0.0, 0.0],
     "neutralize": 0.0,
+    "positive": false,
     "push": {"gamma_per_stop": 0.15, "contrast_per_stop": -0.15, "lift_per_stop": 0.004, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.25},
     "pull": {"gamma_per_stop": -0.12, "contrast_per_stop": 0.15, "lift_per_stop": 0.0, "neutralize_per_stop": 0.0, "sharpen_per_stop": 0.0},
     "notes": ""
@@ -94,5 +95,15 @@
   "earlgrey100":   {"name": "Lomography Earl Grey 100", "class": "bw", "gamma": 0.62, "contrast": 0.2},
   "ladygrey400":   {"name": "Lomography Lady Grey 400", "class": "bw", "gamma": 0.60, "contrast": 0.1},
   "potsdamkino":   {"name": "Lomography Potsdam Kino 100", "class": "bw", "gamma": 0.64, "contrast": 0.3, "notes": "Cine B&W; fine grain, crisp."},
-  "berlinkino":    {"name": "Lomography Berlin Kino 400", "class": "bw", "gamma": 0.62, "contrast": 0.3, "notes": "Cine B&W; soft grain, punchy."}
+  "berlinkino":    {"name": "Lomography Berlin Kino 400", "class": "bw", "gamma": 0.62, "contrast": 0.3, "notes": "Cine B&W; soft grain, punchy."},
+
+  "generic-slide": {"name": "Generic colour slide (E-6)", "positive": true, "min_range": 2.0},
+  "velvia50":      {"name": "Fujifilm Velvia 50", "positive": true, "min_range": 2.0, "saturation": 1.05, "notes": "Very saturated and contrasty; reproduced as is, so keep saturation near 1."},
+  "velvia100":     {"name": "Fujifilm Velvia 100", "positive": true, "min_range": 2.0, "saturation": 1.03},
+  "provia100f":    {"name": "Fujifilm Provia 100F", "positive": true, "min_range": 2.0, "notes": "Neutral, the reference slide film."},
+  "astia100f":     {"name": "Fujifilm Astia 100F", "positive": true, "min_range": 2.0, "contrast": -0.2, "notes": "Soft, for skin tones. Discontinued."},
+  "e100":          {"name": "Kodak Ektachrome E100", "positive": true, "min_range": 2.0, "color_bias": [-0.002, 0.0, 0.003], "notes": "Clean, slightly cool."},
+  "elitechrome100":{"name": "Kodak Elite Chrome 100", "positive": true, "min_range": 2.0, "notes": "Discontinued."},
+  "fomapanr100":   {"name": "Fomapan R 100", "class": "bw", "positive": true, "min_range": 2.0, "notes": "B&W reversal film."},
+  "scala50":       {"name": "Adox Scala 50", "class": "bw", "positive": true, "min_range": 2.0, "notes": "B&W reversal film."}
 }

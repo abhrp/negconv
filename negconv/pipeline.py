@@ -13,6 +13,8 @@ what a C++ port would need):
 
 For a roll, steps 2, 4 and 5 blend roll-wide numbers with per-frame ones, so
 frames print consistently but a badly exposed frame still gets rescued.
+
+Slide film (E-6, B&W reversal) is already a positive: see render_positive.
 """
 from __future__ import annotations
 
@@ -26,9 +28,10 @@ import numpy as np
 from . import analysis as an
 from . import io
 from . import tone
-from .profiles import Rendering, find_profile, load_profiles, resolve
+from .profiles import DEFAULT_PRINT_RANGE, Rendering, find_profile, load_profiles, resolve
 
 LOG10_2 = 0.30103  # one stop in log10 units
+SLIDE_MAX_RANGE = 3.0  # densest slide black reproduced (1000:1); beyond this is scan noise and flare
 BW_MIX = np.array([0.25, 0.5, 0.25], dtype=np.float32)
 
 
@@ -68,6 +71,7 @@ class FrameReport:
     file: str
     film: str
     film_class: str
+    positive: bool               # slide film (no inversion)
     base_rgb: list[float]
     base_method: str
     box: tuple[float, float, float, float]
@@ -205,17 +209,120 @@ def render(
         y = rendering.lift + (1.0 - rendering.lift) * y
 
     # 7. look
+    return _look(y, rendering, rendering.saturation * tuning.saturation, box, crop), info
+
+
+def _look(y: np.ndarray, rendering: Rendering, saturation: float, box, crop: bool) -> np.ndarray:
+    """Saturation (colour) or single channel (B&W), sharp/soft, crop."""
     if rendering.film_class == "color":
-        y = tone.saturate(y, rendering.saturation * tuning.saturation)
+        y = tone.saturate(y, saturation)
     else:
         y = y[..., 0]
     y = tone.detail(y, rendering.sharpness, rendering.detail_strength)
     y = np.clip(y, 0.0, 1.0)
-
     if crop:
         ys, xs = an.box_slice(y.shape, box)
         y = y[ys, xs]
-    return np.ascontiguousarray(y), info
+    return np.ascontiguousarray(y)
+
+
+# ----------------------------------------------------------------------------- slides
+
+def slide_levels(
+    frame_px: list[np.ndarray],
+    frame_clipped: list[np.ndarray],
+    colour: bool,
+    use_roll: bool,
+    rendering: Rendering,
+    tuning: Tuning,
+) -> tuple[list[np.ndarray], float]:
+    """White point (per frame, per channel) and density range for a set of slides.
+
+    Inputs are densities relative to the sensor clip, -log10(scan), inside each picture.
+
+    White is the brightest highlight on the roll (the film's clearest density,
+    Dmin, can't be measured: a slide has no clear film around it). Its *level*
+    is shared by every slide of the roll, so a dark or foggy slide is not
+    stretched to white; it stays the way it was exposed. Its *colour* is the
+    light source's cast, taken from the highlights (roll median, or the frame's
+    own with --balance frame). Clipped pixels are left out of the colour: a
+    clipped channel has no colour. A single slide is its own roll.
+
+    The range is film black (Dmax) above white: the densest shadows on the
+    roll, limited to [min_range, SLIDE_MAX_RANGE].
+    """
+    bright, dense = [], []
+    for px, clipped in zip(frame_px, frame_clipped):
+        ok = px[~clipped] if (~clipped).sum() >= 100 else px
+        bright.append(neutral_points(ok, tuning.align_frac)[0])
+        dense.append(neutral_points(px, tuning.align_frac)[1])
+    bright, dense = np.array(bright), np.array(dense)
+    level = float(bright.mean(axis=1).min())
+    casts = bright - bright.mean(axis=1, keepdims=True)
+    if not colour:
+        casts[:] = 0.0
+    roll_cast = np.median(casts, axis=0)
+    whites = [(level + (roll_cast if use_roll else c)).astype(np.float32) for c in casts]
+    rng = float(np.clip(dense.mean(axis=1).max() - level, rendering.min_range, SLIDE_MAX_RANGE))
+    return whites, rng
+
+
+def render_positive(
+    img: np.ndarray,
+    white_d: np.ndarray,
+    box,
+    rendering: Rendering,
+    rng: float,
+    tuning: Tuning | None = None,
+    crop: bool = True,
+) -> tuple[np.ndarray, dict]:
+    """Linear slide scan -> display-ready picture (sRGB-encoded floats in [0, 1]).
+
+    A slide is already the finished picture, so with the default look this
+    reproduces it as it is: light through the slide relative to the roll's
+    brightest highlight, with only the scanning light's cast removed. There is
+    no auto exposure: a dark slide stays dark. --exposure moves the midtones by
+    about that many stops and --contrast changes the curve; both keep the ends
+    fixed, and contrast does not change brightness.
+
+      1. density above white   D = -log10(scan / white)     white = roll's brightest highlight
+      2. normalise             x = 1 - D / range            1 = white, 0 = slide black
+      3. exposure              x ** g                       median moves by --exposure stops
+      4. paper                 k = 0, range = slide range   -> the slide's own tones
+      5. look                  saturation, sharp/soft, crop
+    """
+    tuning = tuning or Tuning()
+    colour = rendering.film_class == "color"
+
+    # 1 + 2. density above the white point, normalised to the slide's range
+    d = an.to_density(img, np.power(10.0, -white_d).astype(np.float32))
+    if not colour:
+        d = (d @ BW_MIX)[..., None]
+    x = 1.0 - d / np.float32(rng)
+    del d
+    if colour:
+        x += rendering.color_bias
+    np.clip(x, 0.0, 1.0, out=x)
+
+    # 3. exposure: keep the slide's median brightness (times ~2 ** exposure), whatever the contrast
+    print_range = rng * rendering.print_range / DEFAULT_PRINT_RANGE
+    xm = float(np.clip(np.median(an.box_pixels(x, box).mean(axis=1)), 1e-3, 0.999))
+    black = 10.0 ** (-rng)
+    lin = (10.0 ** (-rng * (1.0 - xm)) - black) / (1.0 - black)   # the slide's own median
+    target = float(tone.encode_srgb(np.float32(min(lin * 2.0 ** rendering.exposure, 0.97))))
+    xt = tone.paper_inverse(target, rendering.k, print_range)
+    g = float(np.clip(np.log(max(xt, 1e-3)) / np.log(xm), 0.5, 2.0))
+    if abs(g - 1.0) > 1e-3:
+        x **= g
+
+    # 4. paper: k = 0 and the slide's range reproduce the slide exactly
+    y = tone.paper(x, rendering.k, print_range)
+    del x
+    if rendering.lift > 0:
+        y = rendering.lift + (1.0 - rendering.lift) * y
+
+    info = {"alignment": "highlights" if colour else "mono", "density_range": rng, "midtone_gamma": g}
+    return _look(y, rendering, rendering.saturation, box, crop), info
 
 
 # ----------------------------------------------------------------------------- roll
@@ -385,8 +492,16 @@ def convert_roll(
         return io.load_linear(p, half_size=half, camera_wb=settings.camera_wb,
                               tiff_gamma=settings.tiff_gamma)
 
+    profiles = load_profiles(settings.profiles_file)
+    chosen = find_profile(profiles, settings.film) if settings.film else None
+    positive = bool(chosen and chosen.positive)
+    roll_notes = []
+
     fixed_base = None
-    if settings.base_from:
+    if settings.base_from and positive:
+        roll_notes.append("--base-from is not used for slide film (its unexposed film is black)")
+        log("  note: " + roll_notes[-1])
+    elif settings.base_from:
         fixed_base = an.base_from_blank(load(settings.base_from, True))
         log(f"film base from {Path(settings.base_from).name}: {np.round(fixed_base.rgb, 4)}")
 
@@ -395,19 +510,25 @@ def convert_roll(
     S = an.SAMPLE_STEP
     for p in paths:
         img = load(p, True)
-        base = fixed_base or an.estimate_base(img)
-        det = an.find_frame(img, base.rgb)
+        if positive:
+            base = an.BaseEstimate(np.ones(3, dtype=np.float32), 1.0, "highlights")
+            det = an.find_frame_positive(img)
+        else:
+            base = fixed_base or an.estimate_base(img)
+            det = an.find_frame(img, base.rgb)
         small = img[::S, ::S]
         frames.append(_FrameInfo(p, base, det,
                                  -np.log10(np.maximum(small, 1e-5)).astype(np.float32),
                                  an.clipped_mask(small), _thumbnail(img)))
-        log(f"  measured {p.name}: base {np.round(base.rgb, 4)}  frame {np.round(det.box, 3)}"
+        log(f"  measured {p.name}: " + ("" if positive else f"base {np.round(base.rgb, 4)}  ")
+            + f"frame {np.round(det.box, 3)}"
             + ("" if det.reliable else "  (unsure)"))
         del img, small
 
     # ---- one film base, consistent crops
-    roll_notes = []
-    if fixed_base:
+    if positive:
+        roll_base, base_clipped = np.ones(3, dtype=np.float32), False
+    elif fixed_base:
         roll_base, base_clipped = fixed_base.rgb, False
     else:
         roll_base, base_clipped = decide_base([f.base for f in frames])
@@ -417,8 +538,11 @@ def convert_roll(
             "scan about 1 stop darker (clear film just below clipping) for full shadow detail")
         log("  note: " + roll_notes[-1])
     # colour vs B&W from the base, or from the brightest picture areas if the base is clipped
-    film_class = an.classify_film(
-        np.median(np.stack([f.base.rgb for f in frames]), axis=0) if base_clipped else roll_base)
+    if positive:
+        film_class = chosen.film_class
+    else:
+        film_class = an.classify_film(
+            np.median(np.stack([f.base.rgb for f in frames]), axis=0) if base_clipped else roll_base)
 
     boxes, sources = reconcile_frames([f.detection for f in frames])
     for f, box, src in zip(frames, boxes, sources):
@@ -429,9 +553,8 @@ def convert_roll(
     write_frames_check(frames, out_dir / "frames_check.jpg")
 
     # ---- film profile
-    profiles = load_profiles(settings.profiles_file)
-    if settings.film:
-        profile = find_profile(profiles, settings.film)
+    if chosen:
+        profile = chosen
     else:
         profile = profiles["generic-color" if film_class == "color" else "generic-bw"]
     if profile.film_class != film_class:
@@ -440,7 +563,8 @@ def convert_roll(
         log("  note: " + roll_notes[-1])
     rendering = resolve(profile, settings.push, settings.contrast, settings.sharpness,
                         settings.saturation, settings.exposure, settings.warmth)
-    log(f"film: {profile.name} ({profile.film_class}), push {settings.push:+g}, "
+    kind = f"{profile.film_class} slide" if positive else profile.film_class
+    log(f"film: {profile.name} ({kind}), push {settings.push:+g}, "
         f"contrast k={rendering.k:.2f} range {rendering.print_range:.2f}, sharpness {settings.sharpness}")
 
     # ---- roll-wide colour alignment and exposure
@@ -461,14 +585,21 @@ def convert_roll(
         ys, xs = an.box_slice(f.absd.shape, f.box)
         px = f.absd[ys, xs].reshape(-1, 3) + np.log10(frame_base(f))
         frame_px.append(np.maximum(px, 0.0))
-    if use_roll and colour:
+    slide_whites, slide_range = None, 0.0
+    if positive:
+        clips = []
+        for f in frames:
+            ys, xs = an.box_slice(f.clipped.shape, f.box)
+            clips.append(f.clipped[ys, xs].reshape(-1))
+        slide_whites, slide_range = slide_levels(frame_px, clips, colour, use_roll, rendering, tuning)
+    elif use_roll and colour:
         als = [_alignment_from_points(*neutral_points(px, tuning.align_frac), "roll")
                for px in frame_px]
         roll_alignment = Alignment(np.median([a.slope for a in als], axis=0).astype(np.float32),
                                    np.median([a.offset for a in als], axis=0).astype(np.float32),
                                    "roll")
     roll_exposure = None
-    if use_roll:
+    if use_roll and not positive:
         stats = []
         for px in frame_px:
             al = roll_alignment if colour else None
@@ -481,9 +612,14 @@ def convert_roll(
     reports = []
     for f in frames:
         img = load(f.path, preview)
-        base = frame_base(f)
-        out, info = render(img, base, f.box, rendering, roll_alignment, tuning,
-                           settings.crop, roll_exposure)
+        if positive:
+            white_d = slide_whites[len(reports)]
+            base = np.power(10.0, -white_d)
+            out, info = render_positive(img, white_d, f.box, rendering, slide_range, tuning, settings.crop)
+        else:
+            base = frame_base(f)
+            out, info = render(img, base, f.box, rendering, roll_alignment, tuning,
+                               settings.crop, roll_exposure)
         del img
         ys, xs = an.box_slice(f.clipped.shape, f.box)
         clip_pct = float(f.clipped[ys, xs].mean())
@@ -491,8 +627,9 @@ def convert_roll(
         if f.box_source == "roll":
             frame_notes.append("crop taken from the rest of the roll (detection disagreed)")
         if clip_pct > 0.005:
-            frame_notes.append(f"{100 * clip_pct:.1f}% of the picture is clipped in the scan "
-                               "(thinnest shadows print as flat black)")
+            lost = "brightest highlights print as flat white" if positive else \
+                "thinnest shadows print as flat black"
+            frame_notes.append(f"{100 * clip_pct:.1f}% of the picture is clipped in the scan ({lost})")
         stem = f.path.stem
         if jpeg or preview:
             io.save_jpeg(out_dir / f"{stem}_pos.jpg", out)
@@ -502,6 +639,7 @@ def convert_roll(
             file=f.path.name, film=profile.key, film_class=profile.film_class,
             base_rgb=[float(v) for v in base],
             base_method="clipped" if base_clipped else f.base.method, box=f.box,
+            positive=positive,
             box_source=f.box_source, scan_clipped_pct=round(100 * clip_pct, 2),
             alignment=info["alignment"], density_range=round(info["density_range"], 3),
             midtone_gamma=round(info["midtone_gamma"], 3), contrast_k=round(rendering.k, 2),

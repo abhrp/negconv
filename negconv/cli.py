@@ -33,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("inputs", nargs="*", help="scan files and/or folders (one roll per run)")
     p.add_argument("-o", "--out", help="output folder (default: <first input folder>/positives)")
-    p.add_argument("-f", "--film", help="film profile, e.g. portra400, hp5 (default: auto colour/B&W)")
+    p.add_argument("-f", "--film", help="film profile, e.g. portra400, hp5, velvia50 (slides: -f e6 for generic; default: auto colour/B&W negative)")
     p.add_argument("-p", "--push", type=float, help="stops pushed (+) or pulled (-), e.g. 1 or -1")
     p.add_argument("-c", "--contrast", type=_contrast, help="low | normal | high | a number (paper k)")
     p.add_argument("-s", "--sharpness", choices=["soft", "normal", "sharp"])
@@ -83,7 +83,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.list_films:
         for key, prof in load_profiles(args.profiles).items():
-            print(f"{key:15s} {prof.film_class:5s}  {prof.name}" + (f"  - {prof.notes}" if prof.notes else ""))
+            kind = prof.film_class + (" slide" if prof.positive else "")
+            print(f"{key:15s} {kind:11s}  {prof.name}" + (f"  - {prof.notes}" if prof.notes else ""))
         return 0
     if not args.inputs:
         build_parser().print_usage()
