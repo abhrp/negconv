@@ -235,6 +235,22 @@ def test_profile_lookup_is_forgiving():
         find_profile(profiles, "velvia50")
 
 
+def test_every_profile_loads_and_resolves():
+    profiles = load_profiles()
+    assert len(profiles) >= 60
+    names = [p.name for p in profiles.values()]
+    assert len(set(names)) == len(names)                 # no two stocks share a name
+    for p in profiles.values():
+        assert p.film_class in ("color", "bw"), p.key
+        assert find_profile(profiles, p.name).key == p.key  # every name finds its own profile
+        for push in (-1, 0, 2):
+            r = resolve(p, push=push)
+            assert 0.3 < r.gamma < 1.2 and r.k >= 0 and r.saturation > 0, (p.key, push)
+    for query, key in [("Kodacolor 200", "kodacolor200"), ("lady grey", "ladygrey400"),
+                       ("XP2", "xp2"), ("LomoChrome Purple", "lomochromepurple")]:
+        assert find_profile(profiles, query).key == key
+
+
 # ----------------------------------------------------------------------------- CLI
 
 def test_cli_reads_roll_json_and_writes_outputs(tmp_path):

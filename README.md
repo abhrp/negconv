@@ -26,7 +26,7 @@ Command-line flags override `roll.json`, which overrides the film profile's defa
 
 | Setting | Values | What it does |
 |---|---|---|
-| `-f / --film` | `portra400`, `ektar100`, `gold200`, `hp5`, `trix400` … (`--list-films`) | Film profile. Omit it and colour vs B&W is detected from the film base. |
+| `-f / --film` | `portra400`, `kodacolor200`, `lomo800`, `hp5`, `kentmere400`, `fomapan100` … (`--list-films`; Kodak, Fujifilm, Ilford, Kentmere, Lomography, CineStill, Harman, Foma, Rollei, AgfaPhoto) | Film profile. Omit it and colour vs B&W is detected from the film base. |
 | `-p / --push` | stops, e.g. `1`, `2`, `-1` (pull) | Adjusts exposure maths, the limit on stretching flat scenes, and grain-aware sharpening. |
 | `-c / --contrast` | `low` `normal` `high` or a number | Paper grade. Changing it does not change overall brightness. |
 | `-s / --sharpness` | `soft` `normal` `sharp` | Unsharp mask that ignores grain-level detail, or a soft diffusion glow. |

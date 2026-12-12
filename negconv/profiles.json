@@ -30,6 +30,26 @@
   "fuji400":       {"name": "Fujifilm 400", "gamma": 0.62, "contrast": 0.2, "saturation": 1.05, "color_bias": [-0.003, 0.005, 0.002]},
   "cinestill800t": {"name": "CineStill 800T", "gamma": 0.62, "contrast": 0.1, "saturation": 1.02, "neutralize": 0.1, "notes": "Tungsten-balanced; looks blue in daylight unless you add warmth. Weak orange mask."},
   "lomo400":       {"name": "Lomography Color 400", "gamma": 0.64, "contrast": 0.4, "saturation": 1.12, "color_bias": [0.006, 0.0, -0.004]},
+  "lomo100":       {"name": "Lomography Color 100", "gamma": 0.64, "contrast": 0.5, "saturation": 1.15, "color_bias": [0.006, 0.0, -0.004], "notes": "Saturated, contrasty."},
+  "lomo800":       {"name": "Lomography Color 800", "gamma": 0.62, "contrast": 0.3, "saturation": 1.10, "color_bias": [0.008, 0.0, -0.006], "notes": "Warm and grainy; good in low light."},
+  "lomochromepurple":     {"name": "LomoChrome Purple", "gamma": 0.62, "contrast": 0.3, "saturation": 1.10, "notes": "Colour-shifting film: greens turn purple, blues turn green. The shifts are the look; keep roll balance on and don't expect neutral greys."},
+  "lomochrometurquoise":  {"name": "LomoChrome Turquoise", "gamma": 0.62, "contrast": 0.3, "saturation": 1.08, "notes": "Colour-shifting film: blues turn gold, warm tones turn turquoise. Shifts are intended."},
+  "lomochromemetropolis": {"name": "LomoChrome Metropolis", "gamma": 0.64, "contrast": 0.5, "saturation": 0.60, "notes": "Muted colours and punchy contrast are intended."},
+
+  "kodacolor100":  {"name": "Kodak Kodacolor 100", "gamma": 0.62, "contrast": 0.2, "saturation": 1.05, "color_bias": [0.010, 0.003, -0.008], "notes": "Warm consumer stock."},
+  "kodacolor200":  {"name": "Kodak Kodacolor 200", "gamma": 0.62, "contrast": 0.2, "saturation": 1.06, "color_bias": [0.011, 0.003, -0.009], "notes": "Warm consumer stock."},
+  "proimage100":   {"name": "Kodak Pro Image 100", "gamma": 0.60, "contrast": 0.0, "saturation": 1.04, "color_bias": [0.006, 0.0, -0.006], "notes": "Gentle contrast, warm skin tones."},
+  "vision3_50d":   {"name": "Kodak Vision3 50D (ECN-2)", "gamma": 0.56, "contrast": -0.2, "saturation": 1.02, "notes": "Motion-picture stock: low contrast, wide latitude. Assumes remjet removed."},
+  "vision3_250d":  {"name": "Kodak Vision3 250D (ECN-2)", "gamma": 0.55, "contrast": -0.3, "saturation": 1.0, "notes": "Motion-picture stock: low contrast, wide latitude. Assumes remjet removed."},
+  "vision3_500t":  {"name": "Kodak Vision3 500T (ECN-2)", "gamma": 0.55, "contrast": -0.3, "saturation": 1.0, "neutralize": 0.1, "notes": "Tungsten-balanced motion-picture stock; add warmth in daylight. Assumes remjet removed."},
+  "cinestill50d":  {"name": "CineStill 50D", "gamma": 0.58, "contrast": 0.0, "saturation": 1.05, "notes": "Daylight; very fine grain. Highlights halate (no remjet)."},
+  "cinestill400d": {"name": "CineStill 400D", "gamma": 0.60, "contrast": 0.1, "saturation": 1.02, "notes": "Daylight; red halation around bright highlights (no remjet)."},
+
+  "superia400":    {"name": "Fujifilm Superia X-TRA 400", "gamma": 0.63, "contrast": 0.3, "saturation": 1.10, "color_bias": [-0.004, 0.006, 0.002], "notes": "Cool, green-leaning; punchy."},
+  "pro400h":       {"name": "Fujifilm Pro 400H", "gamma": 0.58, "contrast": -0.3, "saturation": 0.90, "color_bias": [-0.004, 0.004, 0.004], "notes": "Pastel and cool; likes over-exposure. Discontinued."},
+
+  "ilfocolor400":  {"name": "Ilford Ilfocolor 400 Plus", "gamma": 0.62, "contrast": 0.3, "saturation": 1.08, "color_bias": [0.006, 0.002, -0.006]},
+  "phoenix200":    {"name": "Harman Phoenix 200", "gamma": 0.68, "min_range": 0.85, "contrast": 0.6, "saturation": 1.15, "color_bias": [0.008, 0.0, -0.004], "notes": "Experimental: very high contrast and grain, strong halation. Weak orange mask."},
 
   "hp5":           {"name": "Ilford HP5 Plus", "class": "bw", "gamma": 0.60, "contrast": 0.0,
                     "push": {"gamma_per_stop": 0.20, "contrast_per_stop": -0.15, "lift_per_stop": 0.004, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.2},
@@ -40,5 +60,39 @@
   "trix400":       {"name": "Kodak Tri-X 400", "class": "bw", "gamma": 0.62, "contrast": 0.4,
                     "push": {"gamma_per_stop": 0.20, "contrast_per_stop": -0.15, "lift_per_stop": 0.004, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.2}},
   "tmax400":       {"name": "Kodak T-Max 400", "class": "bw", "gamma": 0.62, "contrast": 0.2},
-  "kentmere400":   {"name": "Kentmere 400", "class": "bw", "gamma": 0.60, "contrast": 0.2}
+  "kentmere400":   {"name": "Kentmere Pan 400", "class": "bw", "gamma": 0.60, "contrast": 0.2, "push": {"gamma_per_stop": 0.20, "contrast_per_stop": -0.15, "lift_per_stop": 0.004, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.2}},
+  "kentmere100":   {"name": "Kentmere Pan 100", "class": "bw", "gamma": 0.62, "contrast": 0.2},
+  "kentmere200":   {"name": "Kentmere Pan 200", "class": "bw", "gamma": 0.62, "contrast": 0.2},
+
+  "panf50":        {"name": "Ilford Pan F Plus 50", "class": "bw", "gamma": 0.66, "min_range": 0.85, "contrast": 0.4, "notes": "Very fine grain, contrasty; does not push well."},
+  "delta100":      {"name": "Ilford Delta 100", "class": "bw", "gamma": 0.62, "contrast": 0.2},
+  "delta400":      {"name": "Ilford Delta 400", "class": "bw", "gamma": 0.60, "contrast": 0.1, "push": {"gamma_per_stop": 0.20, "contrast_per_stop": -0.15, "lift_per_stop": 0.004, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.2}},
+  "xp2":           {"name": "Ilford XP2 Super", "class": "bw", "gamma": 0.58, "contrast": -0.2,
+                    "notes": "Chromogenic B&W (C-41 process). Base is tinted, so pass -f xp2 rather than relying on auto-detection. Very tolerant of over-exposure."},
+  "sfx200":        {"name": "Ilford SFX 200", "class": "bw", "gamma": 0.62, "contrast": 0.3, "notes": "Extended red sensitivity: near-infrared look with a deep red filter."},
+  "ortho80":       {"name": "Ilford Ortho Plus 80", "class": "bw", "gamma": 0.64, "contrast": 0.3, "notes": "Orthochromatic: reds render dark, blue skies light."},
+
+  "tmax100":       {"name": "Kodak T-Max 100", "class": "bw", "gamma": 0.64, "contrast": 0.3},
+  "tmaxp3200":     {"name": "Kodak T-Max P3200", "class": "bw", "gamma": 0.56, "contrast": -0.2, "push": {"gamma_per_stop": 0.18, "contrast_per_stop": -0.15, "lift_per_stop": 0.005, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.3},
+                    "notes": "Nominal ISO 800; usually shot at 1600-3200."},
+  "doublex":       {"name": "Kodak Eastman Double-X 5222", "class": "bw", "gamma": 0.62, "contrast": 0.3, "push": {"gamma_per_stop": 0.20, "contrast_per_stop": -0.15, "lift_per_stop": 0.004, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.2}, "notes": "Cine B&W; gritty, punchy."},
+
+  "fomapan100":    {"name": "Fomapan 100 Classic", "class": "bw", "gamma": 0.62, "contrast": 0.2},
+  "fomapan200":    {"name": "Fomapan 200 Creative", "class": "bw", "gamma": 0.62, "contrast": 0.1},
+  "fomapan400":    {"name": "Fomapan 400 Action", "class": "bw", "gamma": 0.60, "contrast": 0.0, "notes": "Grainy; often rated at 200-320."},
+
+  "rpx25":         {"name": "Rollei RPX 25", "class": "bw", "gamma": 0.66, "min_range": 0.85, "contrast": 0.4},
+  "rpx100":        {"name": "Rollei RPX 100", "class": "bw", "gamma": 0.62, "contrast": 0.2},
+  "rpx400":        {"name": "Rollei RPX 400", "class": "bw", "gamma": 0.60, "contrast": 0.1, "push": {"gamma_per_stop": 0.20, "contrast_per_stop": -0.15, "lift_per_stop": 0.004, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.2}},
+  "retro80s":      {"name": "Rollei Retro 80S", "class": "bw", "gamma": 0.64, "contrast": 0.3, "notes": "Extended red sensitivity."},
+  "retro400s":     {"name": "Rollei Retro 400S", "class": "bw", "gamma": 0.62, "contrast": 0.2, "notes": "Extended red sensitivity."},
+  "rolleiir400":   {"name": "Rollei Infrared 400", "class": "bw", "gamma": 0.62, "contrast": 0.3, "notes": "Near-infrared with a 720 nm filter: foliage light, skies dark."},
+
+  "apx100":        {"name": "AgfaPhoto APX 100", "class": "bw", "gamma": 0.62, "contrast": 0.2},
+  "apx400":        {"name": "AgfaPhoto APX 400", "class": "bw", "gamma": 0.60, "contrast": 0.1},
+
+  "earlgrey100":   {"name": "Lomography Earl Grey 100", "class": "bw", "gamma": 0.62, "contrast": 0.2},
+  "ladygrey400":   {"name": "Lomography Lady Grey 400", "class": "bw", "gamma": 0.60, "contrast": 0.1},
+  "potsdamkino":   {"name": "Lomography Potsdam Kino 100", "class": "bw", "gamma": 0.64, "contrast": 0.3, "notes": "Cine B&W; fine grain, crisp."},
+  "berlinkino":    {"name": "Lomography Berlin Kino 400", "class": "bw", "gamma": 0.62, "contrast": 0.3, "notes": "Cine B&W; soft grain, punchy."}
 }
