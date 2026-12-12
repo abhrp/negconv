@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import __version__
 from .io import is_supported
+from .orient import OrientationError
 from .pipeline import Settings, Tuning, convert_roll
 from .profiles import load_profiles
 
@@ -44,6 +45,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="colour balance from the whole roll or each frame (auto: roll if >= 3 frames)")
     p.add_argument("--no-crop", dest="crop", action="store_false", default=None,
                    help="keep the film border instead of cropping to the picture")
+    p.add_argument("--auto-rotate", action=argparse.BooleanOptionalAction, default=None,
+                   help="turn pictures upright with a pretrained model (needs the 'ml' extra; "
+                        "downloads 81 MB on first use)")
     p.add_argument("--base-from", help="shot of blank developed film to read the base colour from")
     p.add_argument("--camera-wb", action="store_true", default=None,
                    help="use the white balance stored in the RAW instead of fixed daylight")
@@ -110,7 +114,11 @@ def main(argv: list[str] | None = None) -> int:
 
     out = Path(args.out).expanduser() if args.out else files[0].parent / "positives"
     print(f"negconv: {len(files)} scan(s) -> {out}")
-    convert_roll(files, out, settings, Tuning(), preview=args.preview, jpeg=args.jpeg)
+    try:
+        convert_roll(files, out, settings, Tuning(), preview=args.preview, jpeg=args.jpeg)
+    except OrientationError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     return 0
 
 

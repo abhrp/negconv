@@ -37,6 +37,7 @@ Command-line flags override `roll.json`, which overrides the film profile's defa
 | `--balance` | `auto` `roll` `frame` | Colour balance from the whole roll (default when there are 3 or more frames) or per frame. |
 | `--base-from` | a RAW of blank film | Most accurate film-base colour (see below). |
 | `--no-crop` | | Keep the film border. |
+| `--auto-rotate` | | Turn every picture upright (see below). `--no-auto-rotate` overrides `roll.json`. |
 | `--preview` | | Half size, JPEG only: quick look at a whole roll. |
 | `-o / --out` | a folder | Where to write results (created if missing). Default `<folder>/positives/`. |
 
@@ -47,6 +48,22 @@ Outputs go to `<folder>/positives/`, or the folder given with `-o`. Two more fil
   Look at this first if a crop seems wrong.
 - `negconv_log.json` records what was measured and decided for each frame, including the crop
   source and how much of the picture was clipped in the scan.
+
+## Auto-rotation
+
+```bash
+pip install -e ".[ml]"                   # adds ONNX Runtime
+negconv ~/scans/roll-042 --auto-rotate   # or "auto_rotate": true in roll.json
+```
+
+A small pretrained model looks at each finished picture and finds which way is up; negconv then turns
+it in exact quarter turns, so no pixel is resampled. If the model is less than 85 % sure (stars, plain
+sky, textures), the picture is left as scanned and the log says so. Each frame's turn and confidence are in
+`negconv_log.json`. It does not notice film scanned from the wrong side (mirrored).
+
+The model is downloaded from Hugging Face on first use (81 MB, checksum verified) to `~/.negconv/models/`.
+Everything runs on your computer; your pictures are not uploaded. Model:
+[deep-image-orientation-detection](https://huggingface.co/DuarteBarbosa/deep-image-orientation-detection) (MIT).
 
 ## Slide film (E-6)
 
@@ -132,6 +149,7 @@ negconv/
   analysis.py    film base, colour vs B&W, picture-area detection, density
   pipeline.py    the stages above + two-pass roll processing
   tone.py        paper curve, auto exposure, saturation, sharp/soft
+  orient.py      optional auto-rotation model (download, predict, turn)
   profiles.py    film profiles + look → concrete numbers
   profiles.json  the film stocks (edit, or add ~/.negconv/profiles.json)
   cli.py         command line, roll.json handling
@@ -150,7 +168,7 @@ That is the main reason to write a C++ core.
 - Profile numbers are hand-set starting points, not measurements.
 - Inversion runs in camera-native RGB with no colour matrix, so hues are close but not exact
   until you calibrate (step 1 below).
-- No dust/scratch removal and no rotation yet. Slides must be selected with `-f` (no auto-detection).
+- No dust/scratch removal yet. Slides must be selected with `-f` (no auto-detection).
 - Slide white is the roll's brightest highlight, not the film's Dmin (a slide roll has no clear film
   to measure). A roll with no bright highlights at all prints a little brighter than projected.
 - Per-frame balance (single frames, or `--balance frame`) can drift on scenes dominated
@@ -168,5 +186,5 @@ That is the main reason to write a C++ core.
    the reference: the existing tests should pass against both, pixel for pixel within tolerance.
 4. **GUI.** Qt (C++) or PySide6: a roll grid, and per-frame overrides saved back to `roll.json`.
    Previews use the half-size pass that already exists.
-5. **Extras.** Auto-rotation, dust removal (inpainting), reading DX edge codes to pick the
+5. **Extras.** Dust removal (inpainting), reading DX edge codes to pick the
    profile automatically.

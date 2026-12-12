@@ -12,6 +12,7 @@ simulated negatives** (`tests/filmsim.py`), not real scans yet.
 
 ```bash
 pip install -e ".[dev]"          # install with test deps (pytest, scikit-image)
+pip install -e ".[dev,ml]"       # plus ONNX Runtime for --auto-rotate
 pytest -q                        # run tests (all simulated, no real scans needed)
 negconv <folder> -f portra400    # convert a roll; outputs to <folder>/positives/
 negconv --list-films             # list film profiles
@@ -25,6 +26,7 @@ python -m negconv ...            # same as the console script
 - `negconv/pipeline.py` — the conversion stages, `Settings` (user options), `Tuning` (internal constants), two-pass `convert_roll`, roll-level `decide_base` / `reconcile_frames`, `frames_check.jpg` contact sheet. Slides: `slide_levels` + `render_positive`.
 - `negconv/tone.py` — paper curve, auto exposure (midtone gamma), saturation, sharpen/soften, sRGB encode.
 - `negconv/profiles.py` + `profiles.json` — film stocks and resolving look settings to numbers. Users can add `~/.negconv/profiles.json`.
+- `negconv/orient.py` — optional auto-rotation: pinned + checksummed model download to `~/.negconv/models`, prediction, lossless quarter turns.
 - `negconv/cli.py` — argparse, `roll.json` handling.
 - `tests/filmsim.py` — film + scan simulator (characteristic curves, orange mask, push; `SLIDE` / `BW_SLIDE` + `expose_slide` for reversal film, `border_d` for a black slide border; `layout="strip"` with sprocket holes, or `layout="holder"` with a thin clear ring; `brightest_base > 1` clips the clear film).
 - `tests/test_pipeline.py` — tests that score output against the simulated originals.
@@ -54,14 +56,15 @@ Each stage is a small, separately testable function on purpose: it maps 1:1 to a
 - **A clipped film base is detected, not guessed** (`decide_base`): if the clear film clips in the scans, the base is set to the clip level (1.0) and the log says so. Using a bright picture patch as "base" would flatten all thinner areas to zero density.
 - **Slides are reproduced, not reinterpreted** (`render_positive`). Default contrast is k = 0 with the slide's own density range (resolve subtracts the `normal` preset's k for positive profiles), no auto exposure, white = roll's brightest highlight (shared level, so dark slides stay dark), only the light's cast is removed. The negative path must stay untouched by slide changes.
 - **Slide crops come from a black border** (`find_frame_positive`): border = darker than 1 % of the brightest light, or clipped (sprocket holes). The image is averaged down, not subsampled, because the border is at the noise floor.
+- **ML measures or repairs; it never does the conversion.** Models are optional (`ml` extra, imported lazily, off by default), run locally, are pinned by revision and SHA-256, and log what they decided with a confidence. Unsure = leave the picture alone (`orient.MIN_CONFIDENCE`). Check each model's licence: several film/white-balance models are non-commercial or all rights reserved.
 
 ## Working conventions
 
-- Any change to conversion maths must be checked with `pytest -q`; tests score results numerically against simulated originals. Add/extend simulator cases in `filmsim.py` rather than needing real scans.
+- Any change to conversion maths must be checked with `pytest -q`; tests score results numerically against simulated originals. Add/extend simulator cases in `filmsim.py` rather than needing real scans. Tests must not download models: use a fake (`_FakeUpright`); the real-model test is skipped unless the model is already in `~/.negconv/models`.
 - Keep each frame's decisions recorded in `negconv_log.json` (`FrameReport`) when adding new measured or decided values. Crop problems: look at `positives/frames_check.jpg` first (green = detected, orange = taken from the roll).
 - Profile numbers in `profiles.json` are hand-set starting points, not measurements.
 - Performance: ~5 s and 2.8 GB RAM per 29 MP frame in numpy. Watch memory when adding full-resolution intermediates.
 
 ## Not supported yet
 
-Slide auto-detection (needs `-f`), dust/scratch removal, rotation, colour calibration matrices. Roadmap in `README.md`: calibrate → real-scan test set → C++ core (pybind11, Python stays the reference) → GUI → extras.
+Slide auto-detection (needs `-f`), dust/scratch removal, mirrored-film detection, colour calibration matrices. Roadmap in `README.md`: calibrate → real-scan test set → C++ core (pybind11, Python stays the reference) → GUI → extras.

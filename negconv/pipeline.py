@@ -27,6 +27,7 @@ import numpy as np
 
 from . import analysis as an
 from . import io
+from . import orient
 from . import tone
 from .profiles import DEFAULT_PRINT_RANGE, Rendering, find_profile, load_profiles, resolve
 
@@ -81,6 +82,8 @@ class FrameReport:
     density_range: float
     midtone_gamma: float
     contrast_k: float
+    rotation: int = 0            # degrees clockwise applied to the output (auto_rotate)
+    rotation_confidence: float | None = None   # None = auto_rotate off
     notes: list[str] = field(default_factory=list)
 
 
@@ -339,6 +342,7 @@ class Settings:
     balance: str = "auto"            # auto | roll | frame
     frame_auto: float = 0.5          # see Tuning.frame_auto
     crop: bool = True
+    auto_rotate: bool = False        # turn pictures upright (needs the "ml" extra)
     camera_wb: bool = False
     tiff_gamma: str = "linear"
     base_from: str | None = None     # shot of blank film for the base colour
@@ -485,6 +489,8 @@ def convert_roll(
     tuning = tuning or Tuning()
     tuning.frame_auto = settings.frame_auto
     paths = [Path(p) for p in paths]
+    # load first: a missing model should fail now, not after the whole roll is measured
+    upright = orient.OrientationModel(log) if settings.auto_rotate else None
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -630,6 +636,15 @@ def convert_roll(
             lost = "brightest highlights print as flat white" if positive else \
                 "thinnest shadows print as flat black"
             frame_notes.append(f"{100 * clip_pct:.1f}% of the picture is clipped in the scan ({lost})")
+        rotation, confidence = 0, None
+        if upright:
+            # judge the picture only: with --no-crop the output still has the film border
+            view = out if settings.crop else out[an.box_slice(out.shape, f.box)]
+            rotation, confidence = upright.predict(view)
+            if confidence < orient.MIN_CONFIDENCE:
+                rotation = 0
+                frame_notes.append(f"not rotated: unsure which way is up (confidence {confidence:.2f})")
+            out = orient.rotate(out, rotation)
         stem = f.path.stem
         if jpeg or preview:
             io.save_jpeg(out_dir / f"{stem}_pos.jpg", out)
@@ -643,10 +658,16 @@ def convert_roll(
             box_source=f.box_source, scan_clipped_pct=round(100 * clip_pct, 2),
             alignment=info["alignment"], density_range=round(info["density_range"], 3),
             midtone_gamma=round(info["midtone_gamma"], 3), contrast_k=round(rendering.k, 2),
+            rotation=rotation,
+            rotation_confidence=None if confidence is None else round(confidence, 3),
             notes=frame_notes + roll_notes,
         )
         reports.append(rep)
-        log(f"  wrote {stem}_pos  (range {rep.density_range}, midtone gamma {rep.midtone_gamma})")
+        turned = ""
+        if upright:
+            turned = (", not rotated: unsure which way is up" if confidence < orient.MIN_CONFIDENCE
+                      else f", rotated {rotation}° clockwise" if rotation else ", already upright")
+        log(f"  wrote {stem}_pos  (range {rep.density_range}, midtone gamma {rep.midtone_gamma}{turned})")
 
     (out_dir / "negconv_log.json").write_text(
         json.dumps({"settings": asdict(settings), "reports": [asdict(r) for r in reports]}, indent=2)

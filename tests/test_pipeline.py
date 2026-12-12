@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import filmsim as fs  # noqa: E402
 
 from negconv import analysis as an  # noqa: E402
+from negconv import orient  # noqa: E402
 from negconv import pipeline as pl  # noqa: E402
 from negconv.cli import main  # noqa: E402
 from negconv.profiles import find_profile, load_profiles, resolve  # noqa: E402
@@ -336,6 +337,106 @@ def test_bw_slides_output_greyscale(tmp_path):
     reports, outs = _convert_slides(tmp_path / "roll", tmp_path / "out", film="fomapanr100")
     assert all(o.ndim == 2 for o in outs)
     assert all(r.positive and r.film_class == "bw" for r in reports)
+
+
+# ----------------------------------------------------------------------------- auto-rotate
+
+class _FakeUpright:
+    """Stands in for the model, so these tests need neither ONNX Runtime nor a download."""
+    answers: list = []
+    seen: list = []
+
+    def __init__(self, log=print):
+        self._answers = iter(self.answers)
+
+    def predict(self, img):
+        self.seen.append(img.shape)
+        return next(self._answers)
+
+
+def _fake_upright(monkeypatch, answers):
+    monkeypatch.setattr(_FakeUpright, "answers", answers)
+    monkeypatch.setattr(_FakeUpright, "seen", [])
+    monkeypatch.setattr(orient, "OrientationModel", _FakeUpright)
+
+
+@pytest.mark.parametrize("stock, film", [(fs.COLOR_NEG, "generic-color"), (fs.BW_NEG, "hp5")])
+def test_auto_rotate_turns_output_only_when_sure(tmp_path, monkeypatch, stock, film):
+    _write_roll(tmp_path / "roll", stock=stock)
+    files = sorted((tmp_path / "roll").glob("*.tif"))
+    plain = pl.convert_roll(files, tmp_path / "plain", pl.Settings(film=film), log=lambda s: None)
+    _fake_upright(monkeypatch, [(90, 0.95), (180, 0.95), (270, 0.60)])
+    reports = pl.convert_roll(files, tmp_path / "up", pl.Settings(film=film, auto_rotate=True), log=lambda s: None)
+    before, after = ([tifffile.imread(tmp_path / d / f"frame{i:02d}_pos.tif") for i in (1, 2, 3)] for d in ("plain", "up"))
+    assert np.array_equal(after[0], np.rot90(before[0], -1))     # 90 clockwise, pixels untouched
+    assert np.array_equal(after[1], np.rot90(before[1], 2))
+    assert np.array_equal(after[2], before[2])                   # 0.60: unsure, left alone
+    assert [r.rotation for r in reports] == [90, 180, 0]
+    assert [r.rotation_confidence for r in reports] == [0.95, 0.95, 0.6]
+    assert any("unsure which way is up" in n for n in reports[2].notes)
+    assert all(r.rotation == 0 and r.rotation_confidence is None for r in plain)
+
+
+def test_auto_rotate_judges_the_picture_not_the_border(tmp_path, monkeypatch):
+    _write_roll(tmp_path / "roll")
+    _fake_upright(monkeypatch, [(90, 0.95)] * 3)
+    reports = pl.convert_roll(sorted((tmp_path / "roll").glob("*.tif")), tmp_path / "out",
+                              pl.Settings(auto_rotate=True, crop=False), log=lambda s: None)
+    full = (int(H * 1.5), int(W * 1.25))
+    for rep, seen in zip(reports, _FakeUpright.seen):
+        ys, xs = an.box_slice(full, rep.box)
+        assert seen[:2] == (ys.stop - ys.start, xs.stop - xs.start)
+    assert tifffile.imread(tmp_path / "out" / "frame01_pos.tif").shape[:2] == full[::-1]  # border kept, turned
+
+
+def test_orientation_model_download_is_verified(tmp_path, monkeypatch):
+    import hashlib
+
+    good, src = b"model bytes", tmp_path / "src"
+    monkeypatch.setattr(orient, "MODEL_DIR", tmp_path / "models")
+    monkeypatch.setattr(orient, "MODEL_URL", src.as_uri())
+    monkeypatch.setattr(orient, "MODEL_SHA256", hashlib.sha256(good).hexdigest())
+    quiet = lambda s: None
+    with pytest.raises(orient.OrientationError, match="could not download"):
+        orient.model_path(quiet)
+    src.write_bytes(b"tampered")
+    with pytest.raises(orient.OrientationError, match="checksum"):
+        orient.model_path(quiet)
+    assert not list((tmp_path / "models").iterdir())             # nothing bad left behind
+    src.write_bytes(good)
+    path = orient.model_path(quiet)
+    assert path.read_bytes() == good
+    src.unlink()
+    assert orient.model_path(quiet) == path                      # cached: no second download
+    path.write_bytes(b"corrupt")
+    with pytest.raises(orient.OrientationError):
+        orient.model_path(quiet)                                 # a damaged cache is not used
+
+
+def test_cli_auto_rotate_flag_and_missing_install(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "roll"
+    _write_roll(folder)
+    (folder / "roll.json").write_text(json.dumps({"auto_rotate": True}))
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)        # as if not installed
+    assert main([str(folder), "--preview"]) == 1                 # asked for in roll.json
+    assert ".[ml]" in capsys.readouterr().err
+    assert not (folder / "positives").exists()                   # failed before any work
+    assert main([str(folder), "--preview", "--no-auto-rotate"]) == 0  # CLI flag wins
+
+
+@pytest.mark.skipif(not (orient.MODEL_DIR / orient.MODEL_FILE).is_file(),
+                    reason="orientation model not downloaded (run negconv --auto-rotate once)")
+@pytest.mark.parametrize("stock", [fs.COLOR_NEG, fs.BW_NEG])
+def test_real_orientation_model_on_converted_frames(tmp_path, stock):
+    pytest.importorskip("onnxruntime")
+    _write_roll(tmp_path / "roll", stock=stock, checker_first=False)
+    pl.convert_roll(sorted((tmp_path / "roll").glob("*.tif")), tmp_path / "out", pl.Settings(), log=lambda s: None)
+    model = orient.OrientationModel(lambda s: None)
+    for f in sorted((tmp_path / "out").glob("*_pos.tif")):
+        upright = tifffile.imread(f) / 65535.0
+        for turned in (0, 90, 180, 270):                         # scanned turned clockwise by this much
+            fix, confidence = model.predict(orient.rotate(upright, turned))
+            assert (turned + fix) % 360 == 0 and confidence >= orient.MIN_CONFIDENCE, (f.name, turned, fix, confidence)
 
 
 # ----------------------------------------------------------------------------- CLI

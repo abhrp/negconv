@@ -18,6 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "scikit-image>=0.21"]
+ml = ["onnxruntime>=1.17"]   # --auto-rotate
 
 [project.scripts]
 negconv = "negconv.cli:main"
