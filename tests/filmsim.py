@@ -8,6 +8,7 @@ film holder) -> noisy linear 16-bit "scan".
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 import numpy as np
 
@@ -217,7 +218,11 @@ def add_dust(img: np.ndarray, box, n: int, rng: np.random.Generator) -> tuple[np
     return (img * (1 - blocked[..., None])).astype(np.float32), blocked > 0.15
 
 
-def write_scan(path, img):
+SCAN_DATE = datetime(2027, 1, 31, 12)
+
+
+def write_scan(path, img, date=SCAN_DATE):
     import tifffile
 
-    tifffile.imwrite(str(path), np.round(np.clip(img, 0, 1) * 65535).astype(np.uint16), photometric="rgb")
+    tifffile.imwrite(str(path), np.round(np.clip(img, 0, 1) * 65535).astype(np.uint16), photometric="rgb",
+                     datetime=date)

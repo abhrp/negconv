@@ -46,7 +46,17 @@ Command-line flags override `roll.json`, which overrides the film profile's defa
 | `--preview` | | Half size, JPEG only: quick look at a whole roll. Ignores `--quality`. |
 | `-o / --out` | a folder | Where to write results (created if missing). Default `<folder>/positives/`. |
 
-Outputs go to `<folder>/positives/`, or the folder given with `-o`. More files are written there:
+Outputs go to `<folder>/positives/`, or the folder given with `-o`. Pictures are named **film, scan date (day, month, year), number
+in the roll**: `kodak_portra_800_01012027_01.tiff`.
+
+- The film is the profile's name, so give `-f`; without it the name starts with `generic_colour_negative` or `generic_black_white`.
+- The date is when the roll's first scan was taken, by the camera's clock. TIFF scans that carry no date use the file's own date.
+- The number is the scan's place in its folder, sorted by file name. One frame converted alone keeps its number, but if you add or
+  remove scans, the numbers after them move: convert the whole roll again.
+- Two rolls of the same film scanned on the same day get the same names. negconv refuses to overwrite one with the other;
+  give each roll its own output folder.
+
+More files are written there:
 
 - `contact_sheet.pdf` shows the finished roll on one A5 page (see below).
 - `dust_check.jpg` (with `--dust`) shows removed dust before and after.
@@ -106,7 +116,7 @@ negconv ~/scans/roll-042 --auto-rotate --title "Winter market, Berlin" --credit 
 ```
 
 Every run ends with a contact sheet of the finished pictures: a PDF for A5 photo paper (upright page, 600 dpi; print
-it at 100 %). Frames are in roll order with number and file name, and a heading with the film, push, number of frames and scan date. All frames are the same size, six to a
+it at 100 %). Frames are in roll order with their number (the one in the finished picture's name) and the name of the scan, and a heading with the film, push, number of frames and scan date. All frames are the same size, six to a
 row and always landscape: with `--auto-rotate` landscape shots stand upright and portrait shots lie on their side.
 A 36-exposure roll fits on one page; longer rolls continue on more pages. Put `"title"` and `"credit"` in `roll.json` to keep them with the roll. With
 `--preview` it is a fast way to see a whole roll before converting it at full size.
@@ -131,7 +141,8 @@ negconv ~/scans/roll-042 --turn 5146=90 5156=270
 ```
 
 This turns finished pictures clockwise *from how they look now*, remakes the contact sheet and takes seconds; nothing is
-converted again, so other options are ignored. Name a frame by its file name or just how the name ends. If the
+converted again, so other options are ignored. Name a frame by its scan (`_DSF5146`) or its finished picture
+(`kodak_tmax_p3200_18112026_28`), or just how either ends (`5146`, `_28`). If the
 pictures are not in `<folder>/positives/`, add `-o`. The result is kept in `roll.json` next to the scans, as degrees clockwise
 from the scan (`"turns": {"_DSF5146": 270}`), and every later conversion uses it, with or without `--auto-rotate`. It does not notice film scanned from the wrong side (mirrored).
 
@@ -231,6 +242,7 @@ negconv/
   fonts/         Inter, for the contact sheet (SIL Open Font License)
   dust.py        find and fill dust (models/dust.onnx)
   turns.py       turn single finished pictures by hand
+  naming.py      names of the finished pictures, finding a frame by name
   orient.py      optional auto-rotation model (download, predict, turn)
   profiles.py    film profiles + look → concrete numbers
   profiles.json  the film stocks (edit, or add ~/.negconv/profiles.json)

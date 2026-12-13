@@ -21,6 +21,7 @@ from negconv import contact, dust, io  # noqa: E402
 from negconv import orient  # noqa: E402
 from negconv import pipeline as pl  # noqa: E402
 from negconv.cli import main  # noqa: E402
+from negconv.naming import RollNumbers, film_slug, match_frame  # noqa: E402
 from negconv.profiles import find_profile, load_profiles, resolve  # noqa: E402
 
 skimage_data = pytest.importorskip("skimage.data")
@@ -44,6 +45,12 @@ def _write_roll(folder: Path, stock=fs.COLOR_NEG, ev=0.0, push=0.0, checker_firs
             boxes = b
         fs.write_scan(folder / f"frame{i + 1:02d}.tif", img)
     return fbox, boxes
+
+
+def _picture(out: Path, number: int, ext: str = "tiff") -> Path:
+    """The finished picture with this number in the roll."""
+    (path,) = out.glob(f"*_{number:02d}.{ext}")
+    return path
 
 
 def _patch_means(out, fbox, boxes, idx, margin=5):
@@ -162,7 +169,7 @@ def test_greys_come_out_neutral_and_in_order(tmp_path):
         fs.write_scan(folder / f"frame{i + 1:02d}.tif", img)
     pl.convert_roll(sorted(folder.glob("*.tif")), tmp_path / "out",
                     pl.Settings(film="generic-color", crop=False), log=lambda s: None)
-    out = tifffile.imread(tmp_path / "out" / "frame01_pos.tif") / 65535.0
+    out = tifffile.imread(_picture(tmp_path / "out", 1)) / 65535.0
     greys = _patch_means(out, fbox, boxes, fs.GRAY_PATCHES)
     spread = greys.max(axis=1) - greys.min(axis=1)
     assert spread[:-1].max() < 0.03 and spread[:-1].mean() < 0.02, spread  # no visible cast
@@ -183,7 +190,7 @@ def test_roll_balance_keeps_a_tinted_scene_tinted(tmp_path):
     for mode in ("roll", "frame"):
         pl.convert_roll(sorted(folder.glob("*.tif")), tmp_path / mode,
                         pl.Settings(crop=False, balance=mode), log=lambda s: None)
-        out = tifffile.imread(tmp_path / mode / "f9_blue_pos.tif") / 65535.0
+        out = tifffile.imread(_picture(tmp_path / mode, 4)) / 65535.0
         g = _patch_means(out, fbox, boxes, fs.GRAY_PATCHES[:-1])
         errs[mode] = float((g.max(axis=1) - g.min(axis=1)).mean())
     assert errs["roll"] < 0.03
@@ -198,7 +205,7 @@ def test_pushed_roll_matches_normal_roll(tmp_path):
     for name, push in (("normal", 0), ("pushed", 1)):
         pl.convert_roll(sorted((tmp_path / name).glob("*.tif")), tmp_path / f"{name}_out",
                         pl.Settings(film="portra400", push=push, crop=False), log=lambda s: None)
-        outs[name] = tifffile.imread(tmp_path / f"{name}_out" / "frame01_pos.tif") / 65535.0
+        outs[name] = tifffile.imread(_picture(tmp_path / f"{name}_out", 1)) / 65535.0
     t, b, l, r = normal_fbox
     diff = np.abs(outs["normal"][t:b, l:r] - outs["pushed"][t:b, l:r]).mean()
     assert diff < 0.05, diff
@@ -209,7 +216,7 @@ def test_bw_roll_outputs_greyscale(tmp_path):
     reports = pl.convert_roll(sorted((tmp_path / "bw").glob("*.tif")), tmp_path / "out",
                               pl.Settings(), log=lambda s: None)
     assert reports[0].film_class == "bw"
-    out = tifffile.imread(tmp_path / "out" / "frame01_pos.tif")
+    out = tifffile.imread(_picture(tmp_path / "out", 1))
     assert out.ndim == 2
 
 
@@ -289,7 +296,7 @@ def test_auto_exposed_scans_match_fixed_exposure(tmp_path, monkeypatch, stock, f
     pl.convert_roll(varied, tmp_path / "blind", st, log=quiet)
 
     def error(folder, i):
-        a, b = (tifffile.imread(tmp_path / d / f"frame{i + 1:02d}_pos.tif") / 65535.0 for d in ("ref", folder))
+        a, b = (tifffile.imread(_picture(tmp_path / d, i + 1)) / 65535.0 for d in ("ref", folder))
         h, w = min(a.shape[0], b.shape[0]), min(a.shape[1], b.shape[1])
         blur = lambda x: cv2.GaussianBlur(x[:h, :w].astype(np.float32), (0, 0), 6)
         return float(np.abs(blur(a) - blur(b)).mean())
@@ -352,7 +359,7 @@ def _slide_roll(folder: Path, stock=fs.SLIDE, evs=(0, 0, 0, -1.0, 0)):
 def _convert_slides(roll: Path, out: Path, **kw):
     reports = pl.convert_roll(sorted(roll.glob("*.tif")), out, pl.Settings(**{"film": "e6", "crop": False, **kw}),
                               log=lambda s: None)
-    return reports, [tifffile.imread(out / f"frame{i + 1:02d}_pos.tif") / 65535.0 for i in range(len(reports))]
+    return reports, [tifffile.imread(_picture(out, i + 1)) / 65535.0 for i in range(len(reports))]
 
 
 def _inner(img, fbox, m=15):
@@ -449,7 +456,7 @@ def test_auto_rotate_turns_output_only_when_sure(tmp_path, monkeypatch, stock, f
     plain = pl.convert_roll(files, tmp_path / "plain", pl.Settings(film=film), log=lambda s: None)
     _fake_upright(monkeypatch, [_p(90, 0.95), _p(180, 0.95), _p(270, 0.60)])
     reports = pl.convert_roll(files, tmp_path / "up", pl.Settings(film=film, auto_rotate=True), log=lambda s: None)
-    before, after = ([tifffile.imread(tmp_path / d / f"frame{i:02d}_pos.tif") for i in (1, 2, 3)] for d in ("plain", "up"))
+    before, after = ([tifffile.imread(_picture(tmp_path / d, i)) for i in (1, 2, 3)] for d in ("plain", "up"))
     assert np.array_equal(after[0], np.rot90(before[0], -1))     # 90 clockwise, pixels untouched
     assert np.array_equal(after[1], np.rot90(before[1], 2))
     assert np.array_equal(after[2], before[2])                   # 0.60 and too few votes: left alone
@@ -481,7 +488,7 @@ def test_auto_rotate_judges_the_picture_not_the_border(tmp_path, monkeypatch):
     for rep, seen in zip(reports, _FakeUpright.seen):
         t, b, l, r = rep.box
         assert abs(seen[1] / seen[0] - (r - l) * full[1] / ((b - t) * full[0])) < 0.02
-    assert tifffile.imread(tmp_path / "out" / "frame01_pos.tif").shape[:2] == full[::-1]  # border kept, turned
+    assert tifffile.imread(_picture(tmp_path / "out", 1)).shape[:2] == full[::-1]  # border kept, turned
 
 
 @pytest.mark.parametrize("stock, film, extra", [(fs.COLOR_NEG, "gold200", ["--jpeg"]), (fs.BW_NEG, "hp5", ["--preview"])])
@@ -493,9 +500,9 @@ def test_turn_by_hand_fixes_finished_pictures_and_is_remembered(tmp_path, monkey
     (folder / "roll.json").write_text(json.dumps({"film": film, "title": "Köln"}))
     _fake_upright(monkeypatch, [_p(180, 0.95), _p(0, 0.95), _p(90, 0.60)])
     assert main([str(folder), "--auto-rotate", *extra]) == 0
-    suffix = "tif" if extra == ["--jpeg"] else "jpg"
-    read = lambda i, ext=suffix: np.asarray(tifffile.imread(out / f"frame{i:02d}_pos.{ext}") if ext == "tif"
-                                            else Image.open(out / f"frame{i:02d}_pos.{ext}")).astype(int)
+    suffix = "tiff" if extra == ["--jpeg"] else "jpg"
+    read = lambda i, ext=suffix: np.asarray(tifffile.imread(_picture(out, i)) if ext == "tiff"
+                                            else Image.open(_picture(out, i, ext))).astype(int)
     before = [read(i) for i in (1, 2, 3)]
     sheet = (out / "contact_sheet.pdf").read_bytes()
     headings = []
@@ -503,10 +510,10 @@ def test_turn_by_hand_fixes_finished_pictures_and_is_remembered(tmp_path, monkey
     monkeypatch.setattr(contact, "write_contact_sheet", lambda shots, p, *h: headings.append(h) or real(shots, p, *h))
 
     assert main([str(folder), "--turn", "01=90", "frame03.tif=-90"]) == 0
-    tol = 0 if suffix == "tif" else 4                             # JPEG noise; a wrong turn gives > 20
+    tol = 0 if suffix == "tiff" else 4                             # JPEG noise; a wrong turn gives > 20
     for i, quarter in ((0, -1), (1, 0), (2, 1)):
         assert np.abs(read(i + 1) - np.rot90(before[i], quarter)).mean() <= tol
-    if suffix == "tif":
+    if suffix == "tiff":
         assert read(1, "jpg").shape == read(1).shape              # both files of a frame are turned
     roll = json.loads((folder / "roll.json").read_text())
     assert roll == {"film": film, "title": "Köln", "turns": {"frame01": 270, "frame03": 270}}
@@ -526,7 +533,7 @@ def test_turn_by_hand_fixes_finished_pictures_and_is_remembered(tmp_path, monkey
 
 @pytest.mark.parametrize("turn, message", [
     ("5=90", "no frame"), ("frame=90", "no frame"), ("01=45", "expected"), ("01", "expected"), ("=90", "expected"),
-    ("1=90", "several frames: frame01, frame11"),
+    ("1=90", "several frames: frame01 (picture 01), frame11 (picture 02)"),
 ])
 def test_bad_turns_change_nothing(tmp_path, capsys, turn, message):
     folder = tmp_path / "roll"
@@ -672,7 +679,7 @@ def test_real_orientation_model_on_converted_frames(tmp_path, monkeypatch, stock
     _write_roll(tmp_path / "roll", stock=stock, checker_first=False)
     pl.convert_roll(sorted((tmp_path / "roll").glob("*.tif")), tmp_path / "out", pl.Settings(), log=lambda s: None)
     model = orient.OrientationModel(lambda s: None)
-    for f in sorted((tmp_path / "out").glob("*_pos.tif")):
+    for f in sorted((tmp_path / "out").glob("*.tiff")):
         upright = tifffile.imread(f) / 65535.0
         for turned in (0, 90, 180, 270):                         # scanned turned clockwise by this much
             p = model.predict(orient.rotate(upright, turned))
@@ -756,7 +763,7 @@ def test_dust_removal_in_the_pipeline(tmp_path, monkeypatch, stock, film):
         fs.write_scan(f, img)
     assert main([str(folder), "-f", film, "-o", str(tmp_path / "dusty")]) == 0
     assert main([str(folder), "-f", film, "--dust", "-o", str(tmp_path / "fixed")]) == 0
-    read = lambda d, i: tifffile.imread(tmp_path / d / f"frame{i:02d}_pos.tif").astype(np.float32) / 65535
+    read = lambda d, i: tifffile.imread(_picture(tmp_path / d, i)).astype(np.float32) / 65535
     for i in (1, 2):
         worst = [np.quantile(np.abs(read(d, i) - read("clean", i)), 0.9998) for d in ("dusty", "fixed")]
         assert worst[0] > 0.25 and worst[1] < 0.6 * worst[0]
@@ -861,9 +868,9 @@ def test_contact_sheet_shows_the_finished_pictures(tmp_path, monkeypatch, stock,
     out = path.parent
     assert [p.name for p in out.glob("contact_sheet*")] == ["contact_sheet.pdf"]
     assert (title, credit) == ("Hamburg", "Me")                                    # flag beats roll.json
-    assert details == f"{load_profiles()[film].name}  ·  pushed 1 stop  ·  3 frames"
+    assert details == f"{load_profiles()[film].name}  ·  pushed 1 stop  ·  3 frames  ·  scanned 31 January 2027"
     for s in shots:
-        pic = tifffile.imread(out / f"{s.name}_pos.tif").astype(np.float32) / 65535
+        pic = tifffile.imread(_picture(out, s.number)).astype(np.float32) / 65535
         if s is shots[0]:
             assert pic.shape[0] > pic.shape[1]                                     # the file stands upright
             pic = orient.rotate(pic, 270)                                          # the sheet shows it lying
@@ -875,6 +882,106 @@ def test_contact_sheet_shows_the_finished_pictures(tmp_path, monkeypatch, stock,
     assert not list((tmp_path / "none").glob("contact_sheet*"))
 
 
+# ----------------------------------------------------------------------------- names of the finished pictures
+
+@pytest.mark.parametrize("film, slug", [
+    ("Kodak Portra 800", "kodak_portra_800"), ("Kodak T-Max P3200", "kodak_tmax_p3200"),
+    ("Kodak Vision3 50D (ECN-2)", "kodak_vision3_50d"), ("Fujifilm 200 / C200", "fujifilm_200"),
+    ("Größe/Nº 1", "groe_no_1"), ("フィルム", "film"),
+])
+def test_film_names_become_file_names(film, slug):
+    assert film_slug(film) == slug
+
+
+def test_every_film_has_its_own_file_name():
+    slugs = [film_slug(p.name) for p in load_profiles().values()]
+    assert len(set(slugs)) == len(slugs) and "film" not in slugs
+
+
+def test_pictures_are_named_film_date_number(tmp_path):
+    folder, out = tmp_path / "roll", tmp_path / "out"
+    _write_roll(folder)
+    assert main([str(folder), "-f", "portra800", "--preview", "-o", str(out)]) == 0
+    names = [f"kodak_portra_800_31012027_{i:02d}.jpg" for i in (1, 2, 3)]
+    assert sorted(p.name for p in out.glob("*_0?.*")) == names
+    reports = json.loads((out / "negconv_log.json").read_text())["reports"]
+    assert [(r["file"], r["number"], r["files"]) for r in reports] == [
+        (f"frame{i:02d}.tif", i, [names[i - 1]]) for i in (1, 2, 3)]
+
+    before = {n: (out / n).read_bytes() for n in names}             # one frame alone keeps its number
+    assert main([str(folder / "frame02.tif"), "-f", "portra800", "--exposure", "1", "--preview", "-o", str(out)]) == 0
+    assert [n for n in names if (out / n).read_bytes() != before[n]] == [names[1]]
+
+
+def test_roll_numbers_and_date(tmp_path):
+    from datetime import datetime
+    import os
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    for folder in (a, b):
+        folder.mkdir()
+    tiny = np.zeros((4, 4, 3))
+    for i in range(101):
+        fs.write_scan(a / f"s{i:03d}.tif", tiny, fs.SCAN_DATE if i == 0 else datetime(2027, 2, 1))
+    (a / "roll.json").write_text("{}")                              # not a scan
+    roll = RollNumbers.of([a / "s100.tif", a / "s000.tif"])
+    assert roll.names("X") == ["x_31012027_101", "x_31012027_001"]  # roll's first scan gives the date
+    fs.write_scan(b / "s.tif", tiny, None)                          # file without a date: when it was written
+    os.utime(b / "s.tif", (datetime(2026, 3, 4).timestamp(),) * 2)
+    assert RollNumbers.of([b / "s.tif"]).names("X") == ["x_04032026_01"]
+    assert RollNumbers.of([b / "s.tif", a / "s007.tif"]).numbers == [1, 2]
+    with pytest.raises(ValueError, match="Unsupported"):
+        RollNumbers.of([a / "roll.json"])
+
+
+def test_frames_are_found_by_scan_or_by_finished_picture():
+    scans = [f"_DSF{n}" for n in range(5119, 5158)]
+    for outputs in ([f"18112026_{i:02d}" for i in range(1, 40)],
+                    [f"kodak_tmax_p3200_18112026_{i:02d}" for i in range(1, 40)]):
+        find = lambda name: match_frame(name, scans, outputs)
+        assert find("5146") == find("_dsf5146.RAF") == find("_28") == 27
+        assert find("kodak_tmax_p3200_18112026_28.tiff") == find("18112026_28") == 27
+        with pytest.raises(ValueError, match=r"several frames: _DSF5128 \(picture 10\), _DSF5146 \(picture 28\)"):
+            find("28")                                              # scan 5128 or picture 28?
+        for name in ("", "99", "kodak_tmax_p3200_18112026_40"):
+            with pytest.raises(ValueError, match="no frame"):
+                find(name)
+
+
+def test_another_roll_is_never_overwritten(tmp_path, capsys):
+    """Two rolls of one film scanned on the same day get the same names."""
+    out = tmp_path / "out"
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        fs.write_scan(tmp_path / name / f"{name}.tif", _scan()[0])
+    run = lambda name, *extra: main([str(tmp_path / name), "-f", "gold200", "--preview", "-o", str(out), *extra])
+    assert run("one") == 0
+    files = {p: p.read_bytes() for p in out.iterdir()}
+    assert run("two") == 1
+    assert "already holds another roll" in capsys.readouterr().err
+    assert files == {p: p.read_bytes() for p in out.iterdir()}
+    assert run("one") == 0                                          # the same roll again is fine
+    assert run("two", "-f", "ektar100") == 0                        # and so is another film
+
+
+def test_pictures_converted_by_older_versions(tmp_path, capsys):
+    """Their names were <scan>_pos.tif, and the log did not list them."""
+    folder, out = tmp_path / "roll", tmp_path / "roll" / "positives"
+    _write_roll(folder)
+    assert main([str(folder)]) == 0
+    log = json.loads((out / "negconv_log.json").read_text())
+    for r in log["reports"]:
+        (out / r.pop("files")[0]).rename(out / f"{Path(r['file']).stem}_pos.tif")
+        del r["number"]
+    (out / "negconv_log.json").write_text(json.dumps(log))
+    before = tifffile.imread(out / "frame02_pos.tif")
+    assert main([str(folder), "--turn", "02=90"]) == 0
+    assert np.array_equal(tifffile.imread(out / "frame02_pos.tif"), np.rot90(before, -1))
+    capsys.readouterr()
+    assert main([str(folder)]) == 0
+    assert "3 picture(s) from an earlier run are still there, e.g. frame01_pos.tif" in capsys.readouterr().out
+
+
 # ----------------------------------------------------------------------------- CLI
 
 def test_cli_reads_roll_json_and_writes_outputs(tmp_path):
@@ -883,8 +990,8 @@ def test_cli_reads_roll_json_and_writes_outputs(tmp_path):
     (folder / "roll.json").write_text(json.dumps({"film": "gold200", "sharpness": "soft"}))
     assert main([str(folder), "--jpeg", "-c", "high"]) == 0
     out = folder / "positives"
-    assert len(list(out.glob("*_pos.tif"))) == 3
-    assert len(list(out.glob("*_pos.jpg"))) == 3
+    assert len(list(out.glob("*.tiff"))) == 3
+    assert len(list(out.glob("*_0?.jpg"))) == 3
     log = json.loads((out / "negconv_log.json").read_text())
     assert log["settings"]["film"] == "gold200"        # from roll.json
     assert log["settings"]["contrast"] == "high"       # CLI flag wins
@@ -907,9 +1014,9 @@ def test_quality_levels_go_from_small_to_lossless(tmp_path, monkeypatch, stock, 
                          ("lossless", ["-q", "lossless"])):
         out = tmp_path / level
         assert main([str(folder), *flags, "-o", str(out)]) == 0
-        ext = "tif" if level == "lossless" else "jpg"
-        files = sorted(p.name for p in out.glob("*_pos.*"))
-        assert files == [f"frame{i:02d}_pos.{ext}" for i in (1, 2, 3)]
+        ext = "tiff" if level == "lossless" else "jpg"
+        files = sorted(p.name for p in out.glob("*_0?.*"))
+        assert files == [f"{film_slug(load_profiles()[film].name)}_31012027_{i:02d}.{ext}" for i in (1, 2, 3)]
         log = json.loads((out / "negconv_log.json").read_text())
         assert log["settings"]["quality"] == level and [f for r in log["reports"] for f in r["files"]] == files
         sizes.append(sum((out / f).stat().st_size for f in files))
@@ -939,13 +1046,13 @@ def test_changing_quality_in_the_same_folder(tmp_path, capsys):
     assert "earlier run" not in capsys.readouterr().out
     assert main([str(folder), "-q", "high", "--exposure", "1"]) == 0
     assert "3 picture(s) from an earlier run" in capsys.readouterr().out
-    assert len(list(out.glob("*_pos.tif"))) == 3
+    assert len(list(out.glob("*.tiff"))) == 3
     sheets, real = [], contact.write_contact_sheet
     with pytest.MonkeyPatch.context() as m:
         m.setattr(contact, "write_contact_sheet", lambda shots, *a: sheets.append(shots) or real(shots, *a))
         assert main([str(folder), "--turn", "01=180"]) == 0
     from PIL import Image
-    with Image.open(out / "frame02_pos.jpg") as im:
+    with Image.open(_picture(out, 2, "jpg")) as im:
         new = contact.thumbnail(np.asarray(im).astype(np.float32) / 255)
     assert np.array_equal(sheets[0][1].picture, new)
 
@@ -964,6 +1071,6 @@ def test_cli_out_option_writes_to_chosen_folder(tmp_path):
     _write_roll(folder)
     out = tmp_path / "elsewhere" / "nested"
     assert main([str(folder), "--film", "gold200", "-o", str(out)]) == 0
-    assert len(list(out.glob("*_pos.tif"))) == 3
+    assert len(list(out.glob("*.tiff"))) == 3
     assert (out / "negconv_log.json").is_file()
     assert not (folder / "positives").exists()

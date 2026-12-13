@@ -36,6 +36,11 @@ def is_supported(path: Path) -> bool:
     return path.suffix.lower() in SUPPORTED_EXTS
 
 
+def scans_in(folder: Path) -> list[Path]:
+    """The scans in a folder, in the order of the roll."""
+    return sorted(f for f in folder.iterdir() if f.is_file() and is_supported(f))
+
+
 def _srgb_to_linear(x: np.ndarray) -> np.ndarray:
     return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4).astype(np.float32)
 
@@ -116,13 +121,23 @@ def read_exposure(path: str | Path) -> float | None:
 
 
 def read_date(path: str | Path) -> datetime | None:
-    """When this scan was taken, by the camera's clock (RAW only)."""
-    if Path(path).suffix.lower() not in RAW_EXTS:
-        return None
-    import rawpy
+    """When this scan was taken, by the camera's clock. None if the file does not say."""
+    if Path(path).suffix.lower() in RAW_EXTS:
+        import rawpy
 
-    with rawpy.imread(str(path)) as raw:
-        date = getattr(getattr(raw, "other", None), "timestamp", None)
+        with rawpy.imread(str(path)) as raw:
+            date = getattr(getattr(raw, "other", None), "timestamp", None)
+    else:
+        import tifffile
+
+        with tifffile.TiffFile(str(path)) as tif:
+            tags = tif.pages[0].tags
+            exif = tags.valueof("ExifTag")
+            text = (exif.get("DateTimeOriginal") if isinstance(exif, dict) else None) or tags.valueof("DateTime")
+        try:
+            date = datetime.strptime(str(text).strip("\0 "), "%Y:%m:%d %H:%M:%S")
+        except ValueError:
+            date = None
     return date if date and date.year > 1990 else None  # cameras without a set clock say 1970 or 1980
 
 
@@ -145,14 +160,14 @@ def save_jpeg(path: str | Path, img: np.ndarray, quality: int = 92) -> None:
     Image.fromarray(arr).save(str(path), quality=quality, subsampling=0)
 
 
-def save_picture(out_dir: Path, stem: str, img: np.ndarray, quality: str) -> Path:
-    """Write a finished picture as <stem>_pos.tif or .jpg, depending on the quality level."""
+def save_picture(out_dir: Path, name: str, img: np.ndarray, quality: str) -> Path:
+    """Write a finished picture as <name>.tiff or .jpg, depending on the quality level."""
     level = QUALITY[quality]
     if level is None:
-        path = out_dir / f"{stem}_pos.tif"
+        path = out_dir / f"{name}.tiff"
         save_tiff16(path, img)
         return path
-    path = out_dir / f"{stem}_pos.jpg"
+    path = out_dir / f"{name}.jpg"
     h, w = img.shape[:2]
     if level.max_side and max(h, w) > level.max_side:
         import cv2

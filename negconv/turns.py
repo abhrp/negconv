@@ -13,7 +13,8 @@ from typing import Callable
 import numpy as np
 
 from . import contact, io
-from .orient import match_frame, rotate
+from .naming import match_frame
+from .orient import rotate
 from .pipeline import LOG_FILE, sheet_heading
 
 ROLL_FILE = "roll.json"
@@ -46,7 +47,7 @@ def _write_json(path: Path, data: dict) -> None:
 
 
 def _read(path: Path) -> np.ndarray:
-    if path.suffix == ".tif":
+    if path.suffix != ".jpg":
         import tifffile
 
         return tifffile.imread(path).astype(np.float32) / 65535.0
@@ -65,16 +66,19 @@ def turn_pictures(scans: list[Path], out_dir: Path, requests: list[str],
     data = json.loads(log_path.read_text(encoding="utf-8"))
     reports = {Path(r["file"]).stem: r for r in data["reports"]}
     folders = {p.stem: p.parent for p in scans}
+    stems = list(reports)
+    names = [Path((r.get("files") or [f"{stem}_pos.tif"])[0]).stem for stem, r in reports.items()]
     wanted: dict[str, int] = {}
     for text in requests:
         name, degrees = parse_turn(text)
-        stem = match_frame(name, list(reports))
+        stem = stems[match_frame(name, stems, names)]
         if stem in wanted:
             raise ValueError(f"{stem} is given twice")
         wanted[stem] = degrees
 
     def files(stem: str) -> list[Path]:
-        return [p for p in (out_dir / f"{stem}_pos.tif", out_dir / f"{stem}_pos.jpg") if p.is_file()]
+        name = names[stems.index(stem)]
+        return [p for p in (out_dir / (name + ext) for ext in (".tiff", ".tif", ".jpg")) if p.is_file()]
 
     for stem in wanted:
         if not files(stem):
@@ -85,7 +89,7 @@ def turn_pictures(scans: list[Path], out_dir: Path, requests: list[str],
     for stem, degrees in wanted.items():
         for path in files(stem):
             picture = rotate(_read(path), degrees)
-            if path.suffix == ".tif":
+            if path.suffix != ".jpg":
                 _write(path, lambda p: io.save_tiff16(p, picture))
             else:                                                           # second save: keep the loss invisible
                 _write(path, lambda p: io.save_jpeg(p, picture, quality=97))
@@ -104,7 +108,8 @@ def turn_pictures(scans: list[Path], out_dir: Path, requests: list[str],
         def newest(stem: str) -> Path:      # files of the last conversion, not of an earlier one in another format
             return min(files(stem), key=lambda p: p.name not in reports[stem].get("files", []))
 
-        shots = [contact.Shot(stem, contact.thumbnail(_read(newest(stem)))) for stem in reports if files(stem)]
+        shots = [contact.Shot(stem, contact.thumbnail(_read(newest(stem))), r.get("number"))
+                 for stem, r in reports.items() if files(stem)]
         title, details, credit = sheet_heading(data["settings"], data["reports"][0]["film"], scans[0], len(shots))
         _write(out_dir / contact.SHEET_FILE, lambda p: contact.write_contact_sheet(shots, p, title, details, credit))
         log(f"  wrote {contact.SHEET_FILE}")

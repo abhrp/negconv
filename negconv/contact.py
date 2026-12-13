@@ -33,8 +33,9 @@ PAPER, INK, GREY, LINE = (255, 255, 255), (24, 24, 24), (128, 128, 128), (205, 2
 
 @dataclass
 class Shot:
-    name: str             # file name shown under the picture
+    name: str             # name of the scan, shown under the picture
     picture: np.ndarray   # uint8, (H, W, 3) RGB or (H, W)
+    number: int | None = None   # in the roll, as in the finished file's name (default: place on the sheet)
 
 
 def thumbnail(img: np.ndarray) -> np.ndarray:
@@ -124,7 +125,7 @@ def _draw_page(shots: list[Shot], placed: list[tuple[int, int, int]], frame_h: i
         left, top = x + (COLUMN_W - w) // 2, y + (frame_h - h) // 2
         sheet.paste(Image.fromarray(picture).convert("RGB"), (left, top))
         draw.rectangle((left - 2, top - 2, left + w + 1, top + h + 1), outline=LINE, width=2)  # keeps white skies off the white paper
-        n, base = str(i + 1), y + frame_h + 50
+        n, base = str(shots[i].number or i + 1), y + frame_h + 50
         name_x = x + number.getlength(n) + 18
         draw.text((x, base), n, INK, number, anchor="ls")
         draw.text((name_x, base), _fit(shots[i].name, name, x + COLUMN_W - name_x), GREY, name, anchor="ls")

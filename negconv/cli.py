@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import __version__
 from .dust import DustError
-from .io import QUALITY, is_supported
+from .io import QUALITY, scans_in
 from .orient import OrientationError
 from .pipeline import Settings, Tuning, convert_roll
 from .profiles import load_profiles
@@ -84,7 +84,7 @@ def collect_inputs(inputs: list[str]) -> tuple[list[Path], dict]:
     for item in inputs:
         path = Path(item).expanduser()
         if path.is_dir():
-            files += sorted(f for f in path.iterdir() if f.is_file() and is_supported(f))
+            files += scans_in(path)
             if (path / ROLL_FILE).is_file():
                 roll.update(json.loads((path / ROLL_FILE).read_text()))
         elif path.is_file():

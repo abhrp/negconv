@@ -192,19 +192,6 @@ class Turn:
                         # or "hand" (set by the user)
 
 
-def match_frame(name: str, stems: list[str]) -> str:
-    """The frame a user means: its file name with or without extension, or just how the name ends (5146)."""
-    wanted = name.strip().lower()
-    for exact in (lambda s: s == wanted, lambda s: s == Path(wanted).stem):
-        if hits := [s for s in stems if exact(s.lower())]:
-            return hits[0]
-    hits = [s for s in stems if s.lower().endswith(wanted)] if wanted else []
-    if len(hits) != 1:
-        raise ValueError(f"'{name}' matches " + (f"several frames: {', '.join(hits[:5])}" if hits else "no frame")
-                         + "; use the file name, e.g. " + stems[0])
-    return hits[0]
-
-
 def decide_turns(probabilities: list[np.ndarray], by_hand: dict[int, int] | None = None) -> list[Turn]:
     """One turn per frame from the model's answers for a whole roll.
 

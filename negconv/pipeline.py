@@ -30,6 +30,7 @@ from . import contact, dust
 from . import io
 from . import orient
 from . import tone
+from .naming import RollNumbers, match_frame
 from .profiles import DEFAULT_PRINT_RANGE, Rendering, find_profile, load_profiles, resolve
 
 LOG10_2 = 0.30103  # one stop in log10 units
@@ -70,7 +71,8 @@ class RollExposure:
 
 @dataclass
 class FrameReport:
-    file: str
+    file: str                    # the scan
+    number: int                  # in the roll, as in the finished picture's name
     film: str
     film_class: str
     positive: bool               # slide film (no inversion)
@@ -539,6 +541,24 @@ def write_frames_check(frames: list[_FrameInfo], path: Path, cols: int = 6) -> N
 LOG_FILE = "negconv_log.json"
 
 
+def _earlier_files(out_dir: Path) -> dict[str, list[str]]:
+    """Scan -> finished pictures of the last conversion into this folder."""
+    try:
+        reports = json.loads((out_dir / LOG_FILE).read_text(encoding="utf-8"))["reports"]
+        return {r["file"]: r.get("files", []) for r in reports}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _refuse_other_roll(earlier: dict[str, list[str]], paths: list[Path], names: list[str], out_dir: Path) -> None:
+    """Two rolls of one film scanned on the same day get the same names: never overwrite one with the other."""
+    if not {p.name for p in paths} & set(earlier):
+        taken = {Path(f).stem for files in earlier.values() for f in files if (out_dir / f).is_file()} & set(names)
+        if taken:
+            raise ValueError(f"{out_dir} already holds another roll with the same names, e.g. {min(taken)}; "
+                             "choose another folder with -o")
+
+
 def sheet_heading(settings: dict, film: str, first_scan: Path, n: int) -> tuple[str, str, str]:
     """Contact sheet (title, details, credit) from the settings, the profile key and the first scan."""
     name = find_profile(load_profiles(settings.get("profiles_file")), film).name
@@ -547,25 +567,27 @@ def sheet_heading(settings: dict, film: str, first_scan: Path, n: int) -> tuple[
             settings.get("credit") or "")
 
 
-def _frame_numbers(names: Iterable[str], paths: list[Path], setting: str, log: Callable[[str], None]) -> dict[str, int]:
-    """Frame name as the user wrote it -> frame number. Names that are not part of this run are skipped."""
+def _find_frames(names: Iterable[str], paths: list[Path], endings: list[str], setting: str,
+                 log: Callable[[str], None]) -> dict[str, int]:
+    """Frame name as the user wrote it -> index in `paths`. Names that are not part of this run are skipped."""
     stems = [p.stem for p in paths]
     found = {}
     for name in names:
         try:
-            found[name] = stems.index(orient.match_frame(name, stems))
+            found[name] = match_frame(name, stems, endings)
         except ValueError as e:
             log(f"  note: {setting} ignored: {e}")
     return found
 
 
-def _hand_turns(turns: dict[str, int] | None, paths: list[Path], log: Callable[[str], None]) -> dict[int, int]:
-    """Frame number -> degrees for the turns set by hand."""
+def _hand_turns(turns: dict[str, int] | None, paths: list[Path], endings: list[str],
+                log: Callable[[str], None]) -> dict[int, int]:
+    """Frame index -> degrees for the turns set by hand."""
     turns = turns or {}
     for name, degrees in turns.items():
         if not isinstance(degrees, int) or degrees % 90:
             raise ValueError(f"turns: {name} must be 0, 90, 180 or 270 degrees, not {degrees!r}")
-    return {i: turns[name] % 360 for name, i in _frame_numbers(turns, paths, "turn", log).items()}
+    return {i: turns[name] % 360 for name, i in _find_frames(turns, paths, endings, "turn", log).items()}
 
 
 def _roll_details(film: str, push: float, n: int, scanned) -> str:
@@ -602,14 +624,15 @@ def convert_roll(
     tuning = tuning or Tuning()
     tuning.frame_auto = settings.frame_auto
     paths = [Path(p) for p in paths]
-    by_hand = _hand_turns(settings.turns, paths, log)
+    roll = RollNumbers.of(paths)
+    by_hand = _hand_turns(settings.turns, paths, roll.endings(), log)
     # load first: a missing model should fail now, not after the whole roll is measured
     upright = orient.OrientationModel(log) if settings.auto_rotate else None
     cleaner = dust.DustModel() if settings.dust else None
     if cleaner and preview:              # at half size the picture itself is as sharp as dust: too many false hits
         cleaner = None
         log("  note: the preview shows the dust; it is only removed at full size")
-    untouched = set(_frame_numbers(settings.keep_dust or [], paths, "keep-dust", log).values()) if cleaner else set()
+    untouched = set(_find_frames(settings.keep_dust or [], paths, roll.endings(), "keep-dust", log).values()) if cleaner else set()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -697,8 +720,6 @@ def convert_roll(
     n_fixed = sources.count("roll")
     if n_fixed:
         log(f"  {n_fixed} frame crop(s) adjusted to match the rest of the roll")
-    write_frames_check(frames, out_dir / "frames_check.jpg")
-
     # ---- film profile
     if chosen:
         profile = chosen
@@ -708,6 +729,10 @@ def convert_roll(
         roll_notes.append(f"film looks like {film_class} but profile '{profile.key}' "
                           f"is {profile.film_class}; using the profile")
         log("  note: " + roll_notes[-1])
+    names = roll.names(profile.name)
+    earlier = _earlier_files(out_dir)
+    _refuse_other_roll(earlier, paths, names, out_dir)
+    write_frames_check(frames, out_dir / "frames_check.jpg")
     rendering = resolve(profile, settings.push, settings.contrast, settings.sharpness,
                         settings.saturation, settings.exposure, settings.warmth)
     kind = f"{profile.film_class} slide" if positive else profile.film_class
@@ -780,7 +805,7 @@ def convert_roll(
             f.small = None
 
     # ---- pass 2: render
-    reports, shots, cleaned, leftovers = [], [], [], []
+    reports, shots, cleaned = [], [], []
     for i, f in enumerate(frames):
         img = load(f.path, preview)
         clean_it = cleaner is not None and i not in untouched
@@ -810,17 +835,15 @@ def convert_roll(
                 frame_notes.append(f"not rotated: unsure which way is up (confidence {turn.confidence:.2f})")
         stem = f.path.stem
         if settings.contact_sheet:
-            shots.append(contact.Shot(stem, contact.thumbnail(out)))
+            shots.append(contact.Shot(stem, contact.thumbnail(out), roll.numbers[i]))
         written = []
         if not preview:
-            written.append(io.save_picture(out_dir, stem, out, settings.quality).name)
+            written.append(io.save_picture(out_dir, names[i], out, settings.quality).name)
         if preview or (jpeg and io.QUALITY[settings.quality] is None):
-            io.save_jpeg(out_dir / f"{stem}_pos.jpg", out)
-            written.append(f"{stem}_pos.jpg")
-        leftovers += [name for name in (f"{stem}_pos.tif", f"{stem}_pos.jpg")
-                      if name not in written and (out_dir / name).is_file()]
+            io.save_jpeg(out_dir / f"{names[i]}.jpg", out)
+            written.append(f"{names[i]}.jpg")
         rep = FrameReport(
-            file=f.path.name, film=profile.key, film_class=profile.film_class,
+            file=f.path.name, number=roll.numbers[i], film=profile.key, film_class=profile.film_class,
             base_rgb=[float(v) for v in base],
             base_method="clipped" if base_clipped else "exposure" if base_rate is not None else f.base.method,
             box=f.box, scan_exposure=f.exposure,
@@ -842,7 +865,7 @@ def convert_roll(
             turned = (", not rotated: unsure which way is up" if turn.source == "unsure"
                       else f", rotated {turn.degrees}° clockwise" if turn.degrees else ", already upright")
             turned += {"roll": " (unsure, follows the roll)", "hand": " (set by hand)"}.get(turn.source, "")
-        log(f"  wrote {stem}_pos  (range {rep.density_range}, midtone gamma {rep.midtone_gamma}{turned}"
+        log(f"  wrote {written[0]} from {f.path.name}  (range {rep.density_range}, midtone gamma {rep.midtone_gamma}{turned}"
             + (f", {rep.dust_spots} dust spots removed" if removed else ", dust not removed" if clean_it else "") + ")")
 
     (out_dir / LOG_FILE).write_text(
@@ -850,9 +873,13 @@ def convert_roll(
                     "orientation_model": asdict(upright.version) if upright else None,
                     "reports": [asdict(r) for r in reports]}, indent=2)
     )
+    new = {name for r in reports for name in r.files}
+    possible = {old for p, name in zip(paths, names)
+                for old in (*earlier.get(p.name, []), f"{name}.tiff", f"{name}.jpg",
+                            f"{p.stem}_pos.tif", f"{p.stem}_pos.jpg")}      # _pos: names before film_date_number
+    leftovers = sorted(old for old in possible - new if (out_dir / old).is_file())
     if leftovers:
-        log(f"  note: {len(leftovers)} picture(s) from an earlier run in another format are still there, "
-            f"e.g. {leftovers[0]}")
+        log(f"  note: {len(leftovers)} picture(s) from an earlier run are still there, e.g. {leftovers[0]}")
     if cleaned:
         dust.write_check(cleaned, out_dir / "dust_check.jpg", positive)
         log("  wrote dust_check.jpg: what was removed, before and after")
