@@ -64,6 +64,16 @@ Command-line flags override `roll.json`, which overrides the film profile's defa
 | `--preview` | | Half size, JPEG only: quick look at a whole roll. Ignores `--quality`. |
 | `-o / --out` | a folder | Where to write results (created if missing). Default `<folder>/positives/`. |
 
+While it works, negconv shows one progress bar for measuring the roll and one for the conversion:
+
+```
+Pre-processing  ████████████████████████████████████████  39/39
+Converting      ███████████████████░░░░░░░░░░░░░░░░░░░░░  19/39  about 3 min left
+```
+
+Notes in between are worth reading: they tell you about problems with the scans, and which pictures to check. What was done to each
+picture is in `negconv_log.json`.
+
 Outputs go to `<folder>/positives/`, or the folder given with `-o`. Pictures are named **film, scan date (day, month, year), number
 in the roll**: `kodak_portra_800_01012027_01.tiff`.
 
@@ -260,6 +270,7 @@ negconv/
   dust.py        find and fill dust (models/dust.onnx)
   turns.py       turn single finished pictures by hand
   naming.py      names of the finished pictures, finding a frame by name
+  progress.py    progress bars for the command line
   orient.py      optional auto-rotation model (download, predict, turn)
   profiles.py    film profiles + look → concrete numbers
   profiles.json  the film stocks (edit, or add ~/.negconv/profiles.json)

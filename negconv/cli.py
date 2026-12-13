@@ -17,6 +17,7 @@ from .io import QUALITY, scans_in
 from .orient import OrientationError
 from .pipeline import Settings, Tuning, convert_roll
 from .profiles import load_profiles
+from .progress import ProgressBar
 from .turns import ROLL_FILE, turn_pictures
 
 
@@ -137,7 +138,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"negconv: {len(files)} scan(s) -> {out}")
     try:
-        convert_roll(files, out, settings, Tuning(), preview=args.preview, jpeg=args.jpeg)
+        convert_roll(files, out, settings, Tuning(), preview=args.preview, jpeg=args.jpeg,
+                     progress=ProgressBar)
     except (OrientationError, DustError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

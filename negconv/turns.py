@@ -105,6 +105,7 @@ def turn_pictures(scans: list[Path], out_dir: Path, requests: list[str],
         log(f"  turned {stem} {degrees}° clockwise (now {rep['rotation']}° from the scan, kept in {ROLL_FILE})")
 
     if data["settings"].get("contact_sheet", False):
+        log("Applying finishing touches")
         def newest(stem: str) -> Path:      # files of the last conversion, not of an earlier one in another format
             return min(files(stem), key=lambda p: p.name not in reports[stem].get("files", []))
 
@@ -112,4 +113,3 @@ def turn_pictures(scans: list[Path], out_dir: Path, requests: list[str],
                  for stem, r in reports.items() if files(stem)]
         title, details, credit = sheet_heading(data["settings"], data["reports"][0]["film"], scans[0], len(shots))
         _write(out_dir / contact.SHEET_FILE, lambda p: contact.write_contact_sheet(shots, p, title, details, credit))
-        log(f"  wrote {contact.SHEET_FILE}")

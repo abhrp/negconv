@@ -31,6 +31,7 @@ from . import io
 from . import orient
 from . import tone
 from .naming import RollNumbers, match_frame
+from .progress import Progress
 from .profiles import DEFAULT_PRINT_RANGE, Rendering, find_profile, load_profiles, resolve
 
 LOG10_2 = 0.30103  # one stop in log10 units
@@ -610,6 +611,7 @@ def convert_roll(
     preview: bool = False,
     jpeg: bool = False,
     log: Callable[[str], None] = print,
+    progress: Callable[[str, int], Progress] = Progress,
 ) -> list[FrameReport]:
     """Convert a set of scans from one roll.
 
@@ -618,6 +620,7 @@ def convert_roll(
     channel alignment and typical exposure numbers, so frames match each other
     and a frame full of blue sky is not 'corrected' to grey.
     Pass 2 renders each frame at full size with those numbers.
+    `progress(label, number of frames)` is opened for each pass.
     """
     if settings.quality not in io.QUALITY:          # from roll.json; fail before any work is done
         raise ValueError(f"unknown quality '{settings.quality}': expected {', '.join(io.QUALITY)}")
@@ -656,23 +659,22 @@ def convert_roll(
     # ---- pass 1: measure
     frames: list[_FrameInfo] = []
     S = an.SAMPLE_STEP
-    for p in paths:
-        img = load(p, True)
-        if positive:
-            base = an.BaseEstimate(np.ones(3, dtype=np.float32), 1.0, "highlights")
-            det = an.find_frame_positive(img)
-        else:
-            base = fixed_base or an.estimate_base(img)
-            det = an.find_frame(img, base.rgb)
-        small = img[::S, ::S]
-        frames.append(_FrameInfo(p, base, det,
-                                 -np.log10(np.maximum(small, 1e-5)).astype(np.float32),
-                                 an.clipped_mask(small), io.read_exposure(p), _thumbnail(img),
-                                 _shrink(img) if upright else None))
-        log(f"  measured {p.name}: " + ("" if positive else f"base {np.round(base.rgb, 4)}  ")
-            + f"frame {np.round(det.box, 3)}"
-            + ("" if det.reliable else "  (unsure)"))
-        del img, small
+    with progress("Pre-processing", len(paths)) as bar:
+        for p in paths:
+            img = load(p, True)
+            if positive:
+                base = an.BaseEstimate(np.ones(3, dtype=np.float32), 1.0, "highlights")
+                det = an.find_frame_positive(img)
+            else:
+                base = fixed_base or an.estimate_base(img)
+                det = an.find_frame(img, base.rgb)
+            small = img[::S, ::S]
+            frames.append(_FrameInfo(p, base, det,
+                                     -np.log10(np.maximum(small, 1e-5)).astype(np.float32),
+                                     an.clipped_mask(small), io.read_exposure(p), _thumbnail(img),
+                                     _shrink(img) if upright else None))
+            del img, small
+            bar.advance()
 
     # ---- one film base, consistent crops
     if positive:
@@ -796,97 +798,99 @@ def convert_roll(
         return (base, *render(img, base, f.box, rendering, roll_alignment, tuning, crop, roll_exposure,
                               skip_clipped=base_rate is not None))
 
-    # ---- which way is up: judged on small cropped renders, so the whole roll can be compared first
-    turns = [orient.Turn(by_hand[i], 1.0, "hand") if i in by_hand else None for i in range(len(frames))]
-    if upright:
-        turns = orient.decide_turns([upright.predict(finish(i, f.small, True)[1]) for i, f in enumerate(frames)],
-                                    by_hand)
-        for f in frames:
-            f.small = None
-
-    # ---- pass 2: render
     reports, shots, cleaned = [], [], []
-    for i, f in enumerate(frames):
-        img = load(f.path, preview)
-        clean_it = cleaner is not None and i not in untouched
-        removed = dust.clean(img, an.box_slice(img.shape, f.box), cleaner) if clean_it else None
-        base, out, info = finish(i, img, settings.crop)
-        del img
-        ys, xs = an.box_slice(f.clipped.shape, f.box)
-        clip_pct = float(f.clipped[ys, xs].mean())
-        frame_notes = [] if base_clipped else list(f.base.notes)
-        if f.box_source == "roll":
-            frame_notes.append("crop taken from the rest of the roll (detection disagreed)")
-        if clip_pct > 0.005:
-            lost = "brightest highlights print as flat white" if positive else \
-                "thinnest shadows print as flat black"
-            frame_notes.append(f"{100 * clip_pct:.1f}% of the picture is clipped in the scan ({lost})")
-        if removed:
-            cleaned.append((f.path.stem, len(removed[0].spots), removed[1]))
-        elif clean_it:
-            frame_notes.append("dust not removed: so much was marked as dust that it is probably picture detail")
-        turn = turns[i]
-        if turn:
-            out = orient.rotate(out, turn.degrees)
-            if turn.source == "roll":
-                frame_notes.append(f"unsure which way is up (confidence {turn.confidence:.2f}); "
-                                   "turned to fit the rest of the roll, please check")
-            elif turn.source == "unsure":
-                frame_notes.append(f"not rotated: unsure which way is up (confidence {turn.confidence:.2f})")
-        stem = f.path.stem
-        if settings.contact_sheet:
-            shots.append(contact.Shot(stem, contact.thumbnail(out), roll.numbers[i]))
-        written = []
-        if not preview:
-            written.append(io.save_picture(out_dir, names[i], out, settings.quality).name)
-        if preview or (jpeg and io.QUALITY[settings.quality] is None):
-            io.save_jpeg(out_dir / f"{names[i]}.jpg", out)
-            written.append(f"{names[i]}.jpg")
-        rep = FrameReport(
-            file=f.path.name, number=roll.numbers[i], film=profile.key, film_class=profile.film_class,
-            base_rgb=[float(v) for v in base],
-            base_method="clipped" if base_clipped else "exposure" if base_rate is not None else f.base.method,
-            box=f.box, scan_exposure=f.exposure,
-            positive=positive,
-            box_source=f.box_source, scan_clipped_pct=round(100 * clip_pct, 2),
-            alignment=info["alignment"], density_range=round(info["density_range"], 3),
-            midtone_gamma=round(info["midtone_gamma"], 3), contrast_k=round(rendering.k, 2),
-            rotation=turn.degrees if turn else 0,
-            rotation_confidence=round(turn.confidence, 3) if turn and turn.source != "hand" else None,
-            rotation_source=turn.source if turn else None,
-            dust_spots=len(removed[0].spots) if removed else None,
-            dust_pct=round(100 * float(removed[0].mask.mean()), 3) if removed else None,
-            files=written,
-            notes=frame_notes + roll_notes,
-        )
-        reports.append(rep)
-        turned = ""
-        if turn:
-            turned = (", not rotated: unsure which way is up" if turn.source == "unsure"
-                      else f", rotated {turn.degrees}° clockwise" if turn.degrees else ", already upright")
-            turned += {"roll": " (unsure, follows the roll)", "hand": " (set by hand)"}.get(turn.source, "")
-        log(f"  wrote {written[0]} from {f.path.name}  (range {rep.density_range}, midtone gamma {rep.midtone_gamma}{turned}"
-            + (f", {rep.dust_spots} dust spots removed" if removed else ", dust not removed" if clean_it else "") + ")")
+    with progress("Converting", len(frames)) as bar:
+        # ---- which way is up: judged on small cropped renders, so the whole roll can be compared first
+        turns = [orient.Turn(by_hand[i], 1.0, "hand") if i in by_hand else None for i in range(len(frames))]
+        if upright:
+            turns = orient.decide_turns([upright.predict(finish(i, f.small, True)[1]) for i, f in enumerate(frames)],
+                                        by_hand)
+            for f in frames:
+                f.small = None
 
+        # ---- pass 2: render
+        for i, f in enumerate(frames):
+            img = load(f.path, preview)
+            clean_it = cleaner is not None and i not in untouched
+            removed = dust.clean(img, an.box_slice(img.shape, f.box), cleaner) if clean_it else None
+            base, out, info = finish(i, img, settings.crop)
+            del img
+            ys, xs = an.box_slice(f.clipped.shape, f.box)
+            clip_pct = float(f.clipped[ys, xs].mean())
+            frame_notes = [] if base_clipped else list(f.base.notes)
+            if f.box_source == "roll":
+                frame_notes.append("crop taken from the rest of the roll (detection disagreed)")
+            if clip_pct > 0.005:
+                lost = "brightest highlights print as flat white" if positive else \
+                    "thinnest shadows print as flat black"
+                frame_notes.append(f"{100 * clip_pct:.1f}% of the picture is clipped in the scan ({lost})")
+            if removed:
+                cleaned.append((f.path.stem, len(removed[0].spots), removed[1]))
+            elif clean_it:
+                frame_notes.append("dust not removed: so much was marked as dust that it is probably picture detail")
+            turn = turns[i]
+            if turn:
+                out = orient.rotate(out, turn.degrees)
+                if turn.source == "roll":
+                    frame_notes.append(f"unsure which way is up (confidence {turn.confidence:.2f}); "
+                                       "turned to fit the rest of the roll, please check")
+                elif turn.source == "unsure":
+                    frame_notes.append(f"not rotated: unsure which way is up (confidence {turn.confidence:.2f})")
+            stem = f.path.stem
+            if settings.contact_sheet:
+                shots.append(contact.Shot(stem, contact.thumbnail(out), roll.numbers[i]))
+            written = []
+            if not preview:
+                written.append(io.save_picture(out_dir, names[i], out, settings.quality).name)
+            if preview or (jpeg and io.QUALITY[settings.quality] is None):
+                io.save_jpeg(out_dir / f"{names[i]}.jpg", out)
+                written.append(f"{names[i]}.jpg")
+            rep = FrameReport(
+                file=f.path.name, number=roll.numbers[i], film=profile.key, film_class=profile.film_class,
+                base_rgb=[float(v) for v in base],
+                base_method="clipped" if base_clipped else "exposure" if base_rate is not None else f.base.method,
+                box=f.box, scan_exposure=f.exposure,
+                positive=positive,
+                box_source=f.box_source, scan_clipped_pct=round(100 * clip_pct, 2),
+                alignment=info["alignment"], density_range=round(info["density_range"], 3),
+                midtone_gamma=round(info["midtone_gamma"], 3), contrast_k=round(rendering.k, 2),
+                rotation=turn.degrees if turn else 0,
+                rotation_confidence=round(turn.confidence, 3) if turn and turn.source != "hand" else None,
+                rotation_source=turn.source if turn else None,
+                dust_spots=len(removed[0].spots) if removed else None,
+                dust_pct=round(100 * float(removed[0].mask.mean()), 3) if removed else None,
+                files=written,
+                notes=frame_notes + roll_notes,
+            )
+            reports.append(rep)
+            bar.advance()
+
+    unsure = [f"_{n:0{roll.digits}d}" for n, t in zip(roll.numbers, turns) if t and t.source in ("roll", "unsure")]
+    if unsure:
+        log(f"  note: not sure which way is up in {', '.join(unsure)}; "
+            f"if one is wrong, fix it with e.g. --turn {unsure[0]}=90")
+    dusty = [f"_{r.number:0{roll.digits}d}" for r in reports if any(n.startswith("dust not removed") for n in r.notes)]
+    if dusty:
+        log(f"  note: dust left in {', '.join(dusty)}: so much was marked that it is probably picture detail")
+    earlier_names = {old for p, name in zip(paths, names)
+                     for old in (*earlier.get(p.name, []), f"{name}.tiff", f"{name}.jpg",
+                                 f"{p.stem}_pos.tif", f"{p.stem}_pos.jpg")}   # _pos: names before film_date_number
+    leftovers = sorted(old for old in earlier_names - {name for r in reports for name in r.files}
+                       if (out_dir / old).is_file())
+    if leftovers:
+        log(f"  note: {len(leftovers)} picture(s) from an earlier run are still there, e.g. {leftovers[0]}")
+
+    log("Applying finishing touches")
     (out_dir / LOG_FILE).write_text(
         json.dumps({"settings": asdict(settings),
                     "orientation_model": asdict(upright.version) if upright else None,
                     "reports": [asdict(r) for r in reports]}, indent=2)
     )
-    new = {name for r in reports for name in r.files}
-    possible = {old for p, name in zip(paths, names)
-                for old in (*earlier.get(p.name, []), f"{name}.tiff", f"{name}.jpg",
-                            f"{p.stem}_pos.tif", f"{p.stem}_pos.jpg")}      # _pos: names before film_date_number
-    leftovers = sorted(old for old in possible - new if (out_dir / old).is_file())
-    if leftovers:
-        log(f"  note: {len(leftovers)} picture(s) from an earlier run are still there, e.g. {leftovers[0]}")
     if cleaned:
         dust.write_check(cleaned, out_dir / "dust_check.jpg", positive)
-        log("  wrote dust_check.jpg: what was removed, before and after")
     if shots:
         contact.write_contact_sheet(shots, out_dir / contact.SHEET_FILE,
                                     *sheet_heading(asdict(settings), profile.key, paths[0], len(shots)))
-        log(f"  wrote {contact.SHEET_FILE}")
     return reports
 
 

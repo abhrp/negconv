@@ -22,6 +22,7 @@ from negconv import orient  # noqa: E402
 from negconv import pipeline as pl  # noqa: E402
 from negconv.cli import main  # noqa: E402
 from negconv.naming import RollNumbers, film_slug, match_frame  # noqa: E402
+from negconv.progress import ProgressBar  # noqa: E402
 from negconv.profiles import find_profile, load_profiles, resolve  # noqa: E402
 
 skimage_data = pytest.importorskip("skimage.data")
@@ -992,6 +993,79 @@ def test_pictures_converted_by_older_versions(tmp_path, capsys):
     capsys.readouterr()
     assert main([str(folder)]) == 0
     assert "3 picture(s) from an earlier run are still there, e.g. frame01_pos.tif" in capsys.readouterr().out
+
+
+# ----------------------------------------------------------------------------- progress on the command line
+
+class _Terminal:
+    """Keeps what a terminal would show: \\r goes back to the start of the line and overwrites."""
+    encoding = "utf-8"
+
+    def __init__(self, live=True, encoding="utf-8"):
+        self.live, self.encoding, self.lines, self.at, self.states = live, encoding, [""], 0, []
+
+    def isatty(self):
+        return self.live
+
+    def write(self, text):
+        for c in text:
+            if c == "\n":
+                self.lines.append("")
+                self.at = 0
+            elif c == "\r":
+                self.at = 0
+            else:
+                line = self.lines[-1]
+                self.lines[-1] = line[:self.at] + c + line[self.at + 1:]
+                self.at += 1
+
+    def flush(self):
+        self.states.append(self.lines[-1].rstrip())
+
+
+def test_progress_bar_is_one_line_that_fills_up(monkeypatch):
+    clock = iter(range(0, 1000, 60))
+    monkeypatch.setattr("negconv.progress.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("negconv.progress.shutil.get_terminal_size", lambda: type("S", (), {"columns": 100}))
+    out = _Terminal()
+    with ProgressBar("Converting", 12, out) as bar:
+        for _ in range(12):
+            bar.advance()
+    assert len(out.lines) == 2 and out.lines[1] == ""               # one line, then the next message starts a new one
+    assert out.states[0] == "Converting      " + "░" * 40 + "   0/12"
+    assert "  1/12  about" in out.states[1] and "min left" in out.states[1]
+    assert out.lines[0].rstrip() == "Converting      " + "█" * 40 + "  12/12"   # nothing left over from longer texts
+
+
+def test_progress_bar_fits_narrow_windows_old_encodings_and_files(monkeypatch):
+    monkeypatch.setattr("negconv.progress.shutil.get_terminal_size", lambda: type("S", (), {"columns": 34}))
+    out = _Terminal(encoding="cp1252")
+    with pytest.raises(RuntimeError), ProgressBar("Converting", 39, out) as bar:
+        bar.advance()
+        raise RuntimeError
+    assert all(len(s) < 34 for s in out.states) and "#" not in out.states[0] and "-" in out.states[0]
+    assert out.lines[-1] == ""                                      # an error message starts on its own line
+    file = _Terminal(live=False)
+    with ProgressBar("Converting", 2, file) as bar:
+        bar.advance()
+        bar.advance()
+    assert len(file.lines) == 2 and file.lines[0].endswith("2/2")   # in a file: only the end result
+
+
+def test_command_line_shows_steps_instead_of_file_names(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "roll"
+    _write_roll(folder)
+    _fake_upright(monkeypatch, [_p(0, 0.95), _p(0, 0.60), _p(180, 0.95)])
+    assert main([str(folder), "-f", "gold200", "--preview", "--auto-rotate"]) == 0
+    text = capsys.readouterr().out
+    lines = text.splitlines()
+    assert lines[0].startswith("negconv: 3 scan(s)")
+    assert lines[1].startswith("Pre-processing") and lines[1].endswith("3/3")
+    assert lines[2].startswith("film: Kodak Gold 200")
+    assert lines[3].startswith("Converting") and lines[3].endswith("3/3")
+    assert "not sure which way is up in _02;" in lines[4] and "--turn _02=90" in lines[4]
+    assert lines[5:] == ["Applying finishing touches"]
+    assert not any(name in text for name in ("frame0", "kodak_gold", ".jpg", ".json", ".pdf"))
 
 
 # ----------------------------------------------------------------------------- CLI
