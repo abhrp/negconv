@@ -88,5 +88,6 @@ def test_commit_message_or_flag_can_decide(repo):
     repo.commit("Name files differently\n\nBREAKING CHANGE: pictures have other names")
     assert repo.decide()[0] == "2.0.0"
     assert repo.decide("minor") == ("1.5.0", "since 1.4.0: --bump minor")
+    assert repo.decide("patch") == ("1.4.1", "since 1.4.0: --bump patch")
     nv.write(repo.root, "3.0.0")                                    # set by hand: never lowered
     assert repo.decide()[0] == "3.0.0"

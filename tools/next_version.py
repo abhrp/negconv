@@ -11,7 +11,8 @@ The last version is the latest commit that changed `__version__`. Compared with 
 Only the interface can be compared automatically: command-line options and their
 values, settings (roll.json) with their defaults, and film profiles. Other breaking
 changes, such as different file names, need the words BREAKING CHANGE in the commit
-message, or --bump major when building.
+message, or --bump major when building. Small changes, such as one more film profile,
+can be released as 1.2.0 -> 1.2.1 with --bump patch; this is never chosen automatically.
 """
 from __future__ import annotations
 
@@ -99,7 +100,7 @@ def _changed(root: Path, base: str) -> bool:
 
 
 def decide(root: Path, bump: str | None = None) -> tuple[str, list[str]]:
-    """The version for the code in `root`, and why. `bump` ("major" or "minor") overrules the comparison."""
+    """The version for the code in `root`, and why. `bump` ("major", "minor" or "patch") overrules the comparison."""
     base = _git(root, "log", "-1", "--format=%H", "-G^__version__ = ", "--", VERSION_FILE).decode().strip()
     last = read_version(_git(root, "show", f"{base}:{VERSION_FILE}").decode())
     here = read_version((root / VERSION_FILE).read_text())
@@ -115,8 +116,8 @@ def decide(root: Path, bump: str | None = None) -> tuple[str, list[str]]:
             why.append("a commit message says BREAKING CHANGE")
         bump = "major" if why else "minor"
         why = why or ["changes, but everything that worked before still does"]
-    major, minor, _ = last
-    new = {"major": (major + 1, 0, 0), "minor": (major, minor + 1, 0), None: last}[bump]
+    major, minor, patch = last
+    new = {"major": (major + 1, 0, 0), "minor": (major, minor + 1, 0), "patch": (major, minor, patch + 1), None: last}[bump]
     if here > new:                   # set by hand, or by an earlier build from the same commit
         new, why = here, [f"already set in {VERSION_FILE}"]
     return ".".join(map(str, new)), [f"since {'.'.join(map(str, last))}: {w}" for w in why or ["no changes in the package"]]

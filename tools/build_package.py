@@ -1,4 +1,4 @@
-"""Build the publishable package: python tools/build_package.py [--bump major|minor]
+"""Build the publishable package: python tools/build_package.py [--bump major|minor|patch]
 
 First sets the version number from what changed since the last one (see
 next_version.py). --bump overrules that.
@@ -65,7 +65,7 @@ def check(path: Path) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Set the version number and build the package in dist/.")
-    p.add_argument("--bump", choices=["major", "minor"], help="next version, instead of judging by the changes")
+    p.add_argument("--bump", choices=["major", "minor", "patch"], help="next version, instead of judging by the changes")
     version, why = next_version.decide(ROOT, p.parse_args().bump)
     print(f"negconv {version}\n  " + "\n  ".join(why))
     next_version.write(ROOT, version)

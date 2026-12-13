@@ -17,7 +17,7 @@ Status: working prototype, tested on simulated negatives (see `tests/filmsim.py`
 Needs Python 3.10 or newer:
 
 ```bash
-pip install negconv-0.3.0-py3-none-any.whl
+pip install negconv-0.3.1-py3-none-any.whl
 ```
 
 The first `--auto-rotate` downloads its model (81 MB) to `~/.negconv/models/`, so that run needs an internet connection; later
@@ -313,7 +313,7 @@ It also sets the version number, by comparing the code with the last version in 
 | anything else | next minor, `1.2.0` → `1.3.0` |
 
 It can't see every breaking change, such as different file names or different looking pictures. Write `BREAKING CHANGE` in the commit
-message for those, or decide yourself with `--bump major` or `--bump minor`. Building twice does not count twice. The new number is
+message for those, or decide yourself with `--bump major`, `--bump minor` or, for small changes, `--bump patch` (`1.2.0` → `1.2.1`). Building twice does not count twice. The new number is
 written to `negconv/__init__.py` and this README; commit both before publishing.
 
 To publish on PyPI: `twine check dist/*`, then `twine upload dist/*`. PyPI never lets you replace a version, so try TestPyPI first

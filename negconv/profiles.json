@@ -85,6 +85,7 @@
   "rpx25":         {"name": "Rollei RPX 25", "class": "bw", "gamma": 0.66, "min_range": 0.85, "contrast": 0.4},
   "rpx100":        {"name": "Rollei RPX 100", "class": "bw", "gamma": 0.62, "contrast": 0.2},
   "rpx400":        {"name": "Rollei RPX 400", "class": "bw", "gamma": 0.60, "contrast": 0.1, "push": {"gamma_per_stop": 0.20, "contrast_per_stop": -0.15, "lift_per_stop": 0.004, "neutralize_per_stop": 0.0, "sharpen_per_stop": -0.2}},
+  "blackbird":     {"name": "Rollei Blackbird 64", "class": "bw", "gamma": 0.66, "min_range": 0.85, "contrast": 0.4, "notes": "High contrast, fine grain; orthopanchromatic, so reds can render darker."},
   "retro80s":      {"name": "Rollei Retro 80S", "class": "bw", "gamma": 0.64, "contrast": 0.3, "notes": "Extended red sensitivity."},
   "retro400s":     {"name": "Rollei Retro 400S", "class": "bw", "gamma": 0.62, "contrast": 0.2, "notes": "Extended red sensitivity."},
   "rolleiir400":   {"name": "Rollei Infrared 400", "class": "bw", "gamma": 0.62, "contrast": 0.3, "notes": "Near-infrared with a 720 nm filter: foliage light, skies dark."},
