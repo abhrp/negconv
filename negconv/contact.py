@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+SHEET_FILE = "contact_sheet.pdf"
 DPI = 300
 PAGE_W, PAGE_H = 3508, 4961      # A3
 MARGIN = 180                     # 15 mm, more than printers leave unprinted

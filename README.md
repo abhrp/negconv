@@ -9,8 +9,7 @@ pip install -e .                     # numpy, rawpy (LibRaw), tifffile, opencv, 
 negconv ~/scans/roll-042 -f portra400 -p 1 -c high -s sharp --jpeg
 ```
 
-Status: working prototype, **tested on simulated negatives only** (see
-`tests/filmsim.py`). Expect to tune it on your own scans; the plan for that is at the end.
+Status: working prototype, tested on simulated negatives (see `tests/filmsim.py`) and one real B&W roll. Expect to tune it on your own scans; the plan for that is at the end.
 
 ---
 
@@ -38,6 +37,8 @@ Command-line flags override `roll.json`, which overrides the film profile's defa
 | `--base-from` | a RAW of blank film | Most accurate film-base colour (see below). |
 | `--no-crop` | | Keep the film border. |
 | `--auto-rotate` | | Turn every picture upright (see below). `--no-auto-rotate` overrides `roll.json`. |
+| `--dust` | | Remove dust and hairs (see below). `--keep-dust 5130 5153` leaves single frames alone. |
+| `--turn` | `FRAME=DEGREES` ... | Turn finished pictures by hand, e.g. `--turn 5146=90` (see below). |
 | `--title`, `--credit` | text | Contact sheet heading (default: the folder's name) and your name or studio. |
 | `--no-contact-sheet` | | Skip the contact sheet. |
 | `--preview` | | Half size, JPEG only: quick look at a whole roll. |
@@ -46,11 +47,33 @@ Command-line flags override `roll.json`, which overrides the film profile's defa
 Outputs go to `<folder>/positives/`, or the folder given with `-o`. More files are written there:
 
 - `contact_sheet.pdf` shows the finished roll on one A3 page (see below).
+- `dust_check.jpg` (with `--dust`) shows removed dust before and after.
 - `frames_check.jpg` is a working overview of every scan with its crop drawn on it. Green means the crop
   was detected; orange means it was taken from the rest of the roll because detection disagreed.
   Look at this first if a crop seems wrong.
 - `negconv_log.json` records what was measured and decided for each frame, including the crop
   source and how much of the picture was clipped in the scan.
+
+## Dust and hairs
+
+```bash
+pip install -e ".[ml]"                   # adds ONNX Runtime
+negconv ~/scans/roll-042 --dust
+```
+
+Dust on the film blocks light, so it prints white on negatives and black on slides. A small network that comes with
+negconv finds it in the scan, before the inversion, and each spot is filled with matching film from right next to it, so the
+grain stays real. It adds about 1 s per frame and runs on your computer.
+
+**Look at `dust_check.jpg` afterwards.** It shows the largest spots of every frame before and after. With simulated dust
+on a real T-Max P3200 roll, about 8 in 10 clearly visible spots were found. It leaves the faintest, and some short
+straight specks that look like a small light. It can also take real detail that is as sharp and thin as a hair, such as
+the rim of a distant wheel; on that roll it changed 2 or 3 tiny spots per frame, hardly visible. If a frame lost something, convert again with `--keep-dust` and its name (or
+`"keep_dust": ["5130"]` in `roll.json`).
+
+Only what blocks light is removed, not scratches that print black on a negative, and nothing at `--preview` size. A blower before scanning still beats any software.
+
+The network was trained on simulated dust over public domain photos; `tools/train_dust.py` rebuilds it.
 
 ## Contact sheet
 
@@ -75,7 +98,18 @@ A small pretrained model looks at each finished picture and finds which way is u
 it in exact quarter turns, so no pixel is resampled. If the model is less than 85 % sure (night scenes,
 plain sky, textures), the frame follows the rest of the roll, because film goes through the camera the same
 way every time; the log marks these frames for you to check. With fewer than 5 sure frames to go by, it is left as scanned.
-Each frame's turn and confidence are in `negconv_log.json`. It does not notice film scanned from the wrong side (mirrored).
+Each frame's turn and confidence are in `negconv_log.json`.
+
+### Turning single pictures by hand
+
+```bash
+negconv ~/scans/roll-042 --turn 5146=90 5156=270
+```
+
+This turns finished pictures clockwise *from how they look now*, remakes the contact sheet and takes seconds; nothing is
+converted again, so other options are ignored. Name a frame by its file name or just how the name ends. If the
+pictures are not in `<folder>/positives/`, add `-o`. The result is kept in `roll.json` next to the scans, as degrees clockwise
+from the scan (`"turns": {"_DSF5146": 270}`), and every later conversion uses it, with or without `--auto-rotate`. It does not notice film scanned from the wrong side (mirrored).
 
 Every `--auto-rotate` run asks Hugging Face for the newest version of the model and downloads it (81 MB,
 checksum verified) to `~/.negconv/models/` if it changed. Offline, or if a new version does not work, the last
@@ -171,6 +205,8 @@ negconv/
   tone.py        paper curve, auto exposure, saturation, sharp/soft
   contact.py     contact sheet (PDF, A3)
   fonts/         Inter, for the contact sheet (SIL Open Font License)
+  dust.py        find and fill dust (models/dust.onnx)
+  turns.py       turn single finished pictures by hand
   orient.py      optional auto-rotation model (download, predict, turn)
   profiles.py    film profiles + look → concrete numbers
   profiles.json  the film stocks (edit, or add ~/.negconv/profiles.json)
@@ -190,7 +226,7 @@ That is the main reason to write a C++ core.
 - Profile numbers are hand-set starting points, not measurements.
 - Inversion runs in camera-native RGB with no colour matrix, so hues are close but not exact
   until you calibrate (step 1 below).
-- No dust/scratch removal yet. Slides must be selected with `-f` (no auto-detection).
+- Dust removal has not been tried on real colour film or slides yet, and dark scratches are not repaired. Slides must be selected with `-f` (no auto-detection).
 - Slide white is the roll's brightest highlight, not the film's Dmin (a slide roll has no clear film
   to measure). A roll with no bright highlights at all prints a little brighter than projected.
 - Per-frame balance (single frames, or `--balance frame`) can drift on scenes dominated
@@ -208,5 +244,5 @@ That is the main reason to write a C++ core.
    the reference: the existing tests should pass against both, pixel for pixel within tolerance.
 4. **GUI.** Qt (C++) or PySide6: a roll grid, and per-frame overrides saved back to `roll.json`.
    Previews use the half-size pass that already exists.
-5. **Extras.** Dust removal (inpainting), reading DX edge codes to pick the
+5. **Extras.** Scratch repair, reading DX edge codes to pick the
    profile automatically.

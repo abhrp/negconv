@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import filmsim as fs  # noqa: E402
 
 from negconv import analysis as an  # noqa: E402
-from negconv import contact  # noqa: E402
+from negconv import contact, dust  # noqa: E402
 from negconv import orient  # noqa: E402
 from negconv import pipeline as pl  # noqa: E402
 from negconv.cli import main  # noqa: E402
@@ -484,6 +484,70 @@ def test_auto_rotate_judges_the_picture_not_the_border(tmp_path, monkeypatch):
     assert tifffile.imread(tmp_path / "out" / "frame01_pos.tif").shape[:2] == full[::-1]  # border kept, turned
 
 
+@pytest.mark.parametrize("stock, film, extra", [(fs.COLOR_NEG, "gold200", ["--jpeg"]), (fs.BW_NEG, "hp5", ["--preview"])])
+def test_turn_by_hand_fixes_finished_pictures_and_is_remembered(tmp_path, monkeypatch, stock, film, extra):
+    from PIL import Image
+
+    folder, out = tmp_path / "roll", tmp_path / "roll" / "positives"
+    _write_roll(folder, stock=stock)
+    (folder / "roll.json").write_text(json.dumps({"film": film, "title": "Köln"}))
+    _fake_upright(monkeypatch, [_p(180, 0.95), _p(0, 0.95), _p(90, 0.60)])
+    assert main([str(folder), "--auto-rotate", *extra]) == 0
+    suffix = "tif" if extra == ["--jpeg"] else "jpg"
+    read = lambda i, ext=suffix: np.asarray(tifffile.imread(out / f"frame{i:02d}_pos.{ext}") if ext == "tif"
+                                            else Image.open(out / f"frame{i:02d}_pos.{ext}")).astype(int)
+    before = [read(i) for i in (1, 2, 3)]
+    sheet = (out / "contact_sheet.pdf").read_bytes()
+    headings = []
+    real = contact.write_contact_sheet
+    monkeypatch.setattr(contact, "write_contact_sheet", lambda shots, p, *h: headings.append(h) or real(shots, p, *h))
+
+    assert main([str(folder), "--turn", "01=90", "frame03.tif=-90"]) == 0
+    tol = 0 if suffix == "tif" else 4                             # JPEG noise; a wrong turn gives > 20
+    for i, quarter in ((0, -1), (1, 0), (2, 1)):
+        assert np.abs(read(i + 1) - np.rot90(before[i], quarter)).mean() <= tol
+    if suffix == "tif":
+        assert read(1, "jpg").shape == read(1).shape              # both files of a frame are turned
+    roll = json.loads((folder / "roll.json").read_text())
+    assert roll == {"film": film, "title": "Köln", "turns": {"frame01": 270, "frame03": 270}}
+    reports = json.loads((out / "negconv_log.json").read_text())["reports"]
+    assert [(r["rotation"], r["rotation_source"]) for r in reports] == [(270, "hand"), (0, "model"), (270, "hand")]
+    assert not any("which way is up" in n for n in reports[2]["notes"])
+    assert (out / "contact_sheet.pdf").read_bytes() != sheet
+    assert not list(out.glob(".*"))                               # no temporary files left
+
+    turned = [read(i) for i in (1, 2, 3)]
+    for flags, answers in (([], []), (["--auto-rotate"], [_p(180, 0.95), _p(0, 0.95), _p(0, 0.95)])):
+        _fake_upright(monkeypatch, answers)
+        assert main([str(folder), *flags, *extra]) == 0           # a new conversion keeps them
+        assert all(np.abs(read(i + 1) - turned[i]).mean() <= tol for i in range(3))
+    assert len(set(headings)) == 1 and headings[0][0] == "Köln"   # same heading when the sheet is remade
+
+
+@pytest.mark.parametrize("turn, message", [
+    ("5=90", "no frame"), ("frame=90", "no frame"), ("01=45", "expected"), ("01", "expected"), ("=90", "expected"),
+    ("1=90", "several frames: frame01, frame11"),
+])
+def test_bad_turns_change_nothing(tmp_path, capsys, turn, message):
+    folder = tmp_path / "roll"
+    folder.mkdir()
+    for n in ("frame01", "frame11"):
+        fs.write_scan(folder / f"{n}.tif", _scan()[0])
+    assert main([str(folder), "--turn", "01=90"]) == 1            # nothing converted yet
+    assert "convert the roll first" in capsys.readouterr().err
+    assert main([str(folder), "--preview"]) == 0
+    files = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    assert main([str(folder), "--turn", "01=90", turn]) == 1
+    assert message in capsys.readouterr().err
+    assert files == {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def test_turns_by_hand_count_as_sure_for_the_roll():
+    unsure = [_p(0, 0.60, second=180)] * 6
+    turns = orient.decide_turns(unsure, {i: 180 for i in range(5)})
+    assert [t.source for t in turns] == ["hand"] * 5 + ["roll"] and turns[-1].degrees == 180
+
+
 class _FakeHub:
     """A model hub in a local folder: publish() adds a version, like a new upload to the real one."""
 
@@ -613,6 +677,113 @@ def test_real_orientation_model_on_converted_frames(tmp_path, monkeypatch, stock
         for turned in (0, 90, 180, 270):                         # scanned turned clockwise by this much
             p = model.predict(orient.rotate(upright, turned))
             assert (turned + 90 * p.argmax()) % 360 == 0 and p.max() >= orient.MIN_CONFIDENCE, (f.name, turned, p)
+
+
+# ----------------------------------------------------------------------------- dust
+
+class _FakeDust:
+    """Marks whatever is nearly black in the scan (the tests' dust), instead of running the network."""
+
+    def probability(self, d):
+        half = d[: d.shape[0] // 2 * 2, : d.shape[1] // 2 * 2].reshape(d.shape[0] // 2, 2, -1, 2).max((1, 3))
+        half = np.pad(half, ((0, d.shape[0] % 2), (0, d.shape[1] % 2)))
+        return (half > self.threshold).astype(np.float32)
+
+    threshold = 3.0
+
+
+def _film_scan(photo, stock, size=(900, 1350), grain=0.02):
+    """Like a real scan at 100 %: softer than the dust on it, with grain."""
+    import cv2
+
+    rng = np.random.default_rng(5)
+    scene = cv2.GaussianBlur(cv2.resize(fs.srgb_to_linear(photo / 255.0), size[::-1], interpolation=cv2.INTER_CUBIC), (0, 0), 1.5)
+    slide = isinstance(stock, fs.SlideStock)
+    d = fs.expose_slide(scene, stock) if slide else fs.expose(scene, stock)
+    d = d + cv2.GaussianBlur(rng.normal(0, 1, d.shape[:2]).astype(np.float32), (0, 0), 0.8)[..., None] * grain * 2.8
+    return np.clip(10.0 ** -(d - (0 if slide else fs.film_base(stock))) * 0.8, 0, 1).astype(np.float32), rng
+
+
+def test_repair_keeps_grain_and_touches_nothing_else():
+    clean, rng = _film_scan(skimage_data.chelsea(), fs.BW_NEG)
+    dusty, mask = fs.add_dust(clean, (0, 900, 0, 1350), 60, rng)
+    import cv2
+
+    mask = cv2.dilate(mask.astype(np.uint8), np.ones((5, 5))) > 0
+    fixed = dusty.copy()
+    dust.repair(fixed, mask)
+    far = cv2.dilate(mask.astype(np.uint8), np.ones((11, 11))) == 0
+    assert np.array_equal(fixed[far], dusty[far])
+    err = lambda img: np.abs(np.log10(np.maximum(img, 1e-4)) - np.log10(clean))[mask].mean()
+    assert err(fixed) < 0.4 * err(dusty)                          # what is left is the grain itself
+    fine = lambda img: (dust.to_density(img) - cv2.GaussianBlur(dust.to_density(img), (0, 0), 2))[mask].std()
+    assert 0.7 < fine(fixed) / fine(clean) < 1.3                  # as grainy as the film, not a smooth patch
+    everything = np.ones((60, 60), bool)
+    dust.repair(dusty[:60, :60].copy(), everything)               # nothing to copy from: no crash
+
+
+@pytest.mark.parametrize("stock", [fs.COLOR_NEG, fs.BW_NEG, fs.SLIDE, fs.BW_SLIDE])
+def test_dust_model_finds_dust_and_leaves_the_picture(stock):
+    pytest.importorskip("onnxruntime")
+    model = dust.DustModel()
+    for photo in (skimage_data.chelsea(), skimage_data.coffee(), skimage_data.rocket()):   # rocket: lights at night
+        clean, rng = _film_scan(photo, stock)
+        box = (slice(0, 900), slice(0, 1350))
+        found, _ = dust.clean(clean.copy(), box, model)
+        assert found.mask.mean() < 0.0005 and len(found.spots) <= 8
+        dusty, mask = fs.add_dust(clean, (0, 900, 0, 1350), 40, rng)
+        fixed = dusty.copy()
+        found, crops = dust.clean(fixed, box, model)
+        assert 0 < len(crops) <= dust.CHECK_COLS
+        err = lambda img: np.abs(dust.to_density(img) - dust.to_density(clean))[mask].mean()
+        assert err(fixed) < 0.5 * err(dusty)
+
+
+@pytest.mark.parametrize("stock, film", [(fs.COLOR_NEG, "gold200"), (fs.BW_NEG, "hp5")])
+def test_dust_removal_in_the_pipeline(tmp_path, monkeypatch, stock, film):
+    monkeypatch.setattr(dust, "DustModel", _FakeDust)
+    folder = tmp_path / "roll"
+    fbox, _ = _write_roll(folder, stock=stock)
+    main([str(folder), "-f", film, "-o", str(tmp_path / "clean")])
+    rng = np.random.default_rng(3)
+    for i in (1, 2):                                              # the third frame stays clean
+        f = folder / f"frame{i:02d}.tif"
+        img = tifffile.imread(f).astype(np.float32) / 65535
+        ys = rng.integers(fbox[0] + 60, fbox[1] - 60, 12)
+        xs = rng.integers(fbox[2] + 60, fbox[3] - 60, 12)
+        for y, x in zip(ys, xs):
+            img[y: y + 5, x: x + 5] = 0.0001
+        fs.write_scan(f, img)
+    assert main([str(folder), "-f", film, "-o", str(tmp_path / "dusty")]) == 0
+    assert main([str(folder), "-f", film, "--dust", "-o", str(tmp_path / "fixed")]) == 0
+    read = lambda d, i: tifffile.imread(tmp_path / d / f"frame{i:02d}_pos.tif").astype(np.float32) / 65535
+    for i in (1, 2):
+        worst = [np.quantile(np.abs(read(d, i) - read("clean", i)), 0.9998) for d in ("dusty", "fixed")]
+        assert worst[0] > 0.25 and worst[1] < 0.6 * worst[0]
+    reports = json.loads((tmp_path / "fixed" / "negconv_log.json").read_text())["reports"]
+    assert all(8 <= r["dust_spots"] <= 12 and r["dust_pct"] > 0 for r in reports[:2])
+    assert reports[2]["dust_spots"] == 0
+    assert (tmp_path / "fixed" / "dust_check.jpg").is_file() and not (tmp_path / "dusty" / "dust_check.jpg").exists()
+    assert json.loads((tmp_path / "dusty" / "negconv_log.json").read_text())["reports"][0]["dust_spots"] is None
+
+    assert main([str(folder), "-f", film, "--dust", "--preview", "-o", str(tmp_path / "small")]) == 0
+    assert not (tmp_path / "small" / "dust_check.jpg").exists()   # only at full size
+
+    assert main([str(folder), "-f", film, "--dust", "--keep-dust", "02", "77", "-o", str(tmp_path / "keep")]) == 0
+    assert np.array_equal(read("keep", 2), read("dusty", 2)) and np.array_equal(read("keep", 1), read("fixed", 1))
+
+    monkeypatch.setattr(_FakeDust, "threshold", 0.0)              # "everything is dust": leave the picture alone
+    assert main([str(folder), "-f", film, "--dust", "-o", str(tmp_path / "all")]) == 0
+    assert np.array_equal(read("all", 1), read("dusty", 1))
+    assert any("dust not removed" in n for n in json.loads((tmp_path / "all" / "negconv_log.json").read_text())["reports"][0]["notes"])
+
+
+def test_dust_needs_the_ml_extra(tmp_path, monkeypatch, capsys):
+    _write_roll(tmp_path / "roll")
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)
+    assert main([str(tmp_path / "roll"), "--dust"]) == 1
+    assert ".[ml]" in capsys.readouterr().err
+    assert not (tmp_path / "roll" / "positives").exists()
 
 
 # ----------------------------------------------------------------------------- contact sheet

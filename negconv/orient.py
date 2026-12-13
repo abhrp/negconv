@@ -188,24 +188,44 @@ class OrientationModel:
 class Turn:
     degrees: int        # clockwise
     confidence: float   # the model's own confidence in its first choice
-    source: str         # "model", "roll" (unsure, so weighed with the rest of the roll) or "unsure" (not turned)
+    source: str         # "model", "roll" (unsure, so weighed with the rest of the roll), "unsure" (not turned)
+                        # or "hand" (set by the user)
 
 
-def decide_turns(probabilities: list[np.ndarray]) -> list[Turn]:
+def match_frame(name: str, stems: list[str]) -> str:
+    """The frame a user means: its file name with or without extension, or just how the name ends (5146)."""
+    wanted = name.strip().lower()
+    for exact in (lambda s: s == wanted, lambda s: s == Path(wanted).stem):
+        if hits := [s for s in stems if exact(s.lower())]:
+            return hits[0]
+    hits = [s for s in stems if s.lower().endswith(wanted)] if wanted else []
+    if len(hits) != 1:
+        raise ValueError(f"'{name}' matches " + (f"several frames: {', '.join(hits[:5])}" if hits else "no frame")
+                         + "; use the file name, e.g. " + stems[0])
+    return hits[0]
+
+
+def decide_turns(probabilities: list[np.ndarray], by_hand: dict[int, int] | None = None) -> list[Turn]:
     """One turn per frame from the model's answers for a whole roll.
 
     A sure answer stands. Film goes through camera and scanner the same way every
     time, so landscape frames of a roll share one turn, and portrait frames
     usually one other. An unsure frame therefore weighs its probabilities by how
     often the sure frames needed each turn. Without enough sure frames it is
-    left as scanned.
+    left as scanned. `by_hand` (frame number -> degrees) always stands and counts
+    as sure.
     """
+    by_hand = by_hand or {}
     best = [int(p.argmax()) for p in probabilities]
     sure = [float(p.max()) >= MIN_CONFIDENCE for p in probabilities]
+    for i, degrees in by_hand.items():
+        best[i], sure[i] = degrees // 90 % 4, True
     votes = np.bincount([b for b, s in zip(best, sure) if s], minlength=4).astype(float)
     turns = []
-    for p, b, s in zip(probabilities, best, sure):
-        if s:
+    for i, (p, b, s) in enumerate(zip(probabilities, best, sure)):
+        if i in by_hand:
+            turns.append(Turn(90 * b, 1.0, "hand"))
+        elif s:
             turns.append(Turn(90 * b, float(p.max()), "model"))
         elif votes.sum() >= MIN_VOTES:
             turns.append(Turn(90 * int((p * (votes + 0.5)).argmax()), float(p.max()), "roll"))

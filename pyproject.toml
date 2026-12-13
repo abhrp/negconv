@@ -18,7 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "scikit-image>=0.21"]
-ml = ["onnxruntime>=1.17"]   # --auto-rotate
+ml = ["onnxruntime>=1.17"]   # --auto-rotate, --dust
 
 [project.scripts]
 negconv = "negconv.cli:main"
@@ -27,4 +27,4 @@ negconv = "negconv.cli:main"
 packages = ["negconv"]
 
 [tool.setuptools.package-data]
-negconv = ["profiles.json", "fonts/*"]
+negconv = ["profiles.json", "fonts/*", "models/*"]

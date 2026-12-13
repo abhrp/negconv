@@ -194,6 +194,29 @@ def _scan_holder(density, base_d, rng, brightest_base):
     return img, (fy0, fy0 + h, fx0, fx0 + w), true_base
 
 
+def add_dust(img: np.ndarray, box, n: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """Specks and hairs on the film inside box (top, bottom, left, right): they block light in every channel.
+
+    Returns the dusty scan and a mask of the pixels that lost at least 15 % of their light.
+    """
+    import cv2
+
+    t, b, l, r = box
+    blocked = np.zeros(img.shape[:2], np.float32)
+    for i in range(n):
+        y, x = rng.uniform(t + 30, b - 30), rng.uniform(l + 30, r - 30)
+        one = np.zeros_like(blocked)
+        if i % 3:
+            cv2.ellipse(one, (int(x * 8), int(y * 8)), tuple(int(8 * v) for v in rng.uniform(1.5, 5, 2)),
+                        float(rng.uniform(0, 180)), 0, 360, 1.0, -1, cv2.LINE_AA, 3)
+        else:
+            a = rng.uniform(0, 6.28) + np.linspace(0, rng.uniform(-2, 2), 20)
+            pts = np.array([x, y]) + np.cumsum(np.stack([np.cos(a), np.sin(a)], 1) * rng.uniform(1, 3), 0)
+            cv2.polylines(one, [np.round(pts * 8).astype(np.int32)], False, 1.0, 2, cv2.LINE_AA, 3)
+        blocked = np.maximum(blocked, cv2.GaussianBlur(one, (0, 0), 0.7) * rng.uniform(0.6, 0.95))
+    return (img * (1 - blocked[..., None])).astype(np.float32), blocked > 0.15
+
+
 def write_scan(path, img):
     import tifffile
 

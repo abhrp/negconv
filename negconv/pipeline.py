@@ -26,7 +26,7 @@ from typing import Callable, Iterable
 import numpy as np
 
 from . import analysis as an
-from . import contact
+from . import contact, dust
 from . import io
 from . import orient
 from . import tone
@@ -85,8 +85,10 @@ class FrameReport:
     contrast_k: float
     scan_exposure: float | None = None   # camera exposure from the RAW (s x ISO/100 / f^2)
     rotation: int = 0            # degrees clockwise applied to the output (auto_rotate)
-    rotation_confidence: float | None = None   # None = auto_rotate off
-    rotation_source: str | None = None         # "model", "roll" (unsure, follows the roll), "unsure"
+    rotation_confidence: float | None = None   # None = auto_rotate off, or turned by hand
+    rotation_source: str | None = None         # "model", "roll" (unsure, follows the roll), "unsure", "hand"
+    dust_spots: int | None = None        # dust and hairs removed; None = not done for this frame
+    dust_pct: float | None = None        # % of the picture that was filled
     notes: list[str] = field(default_factory=list)
 
 
@@ -358,6 +360,9 @@ class Settings:
     frame_auto: float = 0.5          # see Tuning.frame_auto
     crop: bool = True
     auto_rotate: bool = False        # turn pictures upright (needs the "ml" extra)
+    turns: dict[str, int] | None = None   # frame name -> degrees clockwise from the scan, set by hand
+    dust: bool = False               # remove dust and hairs (needs the "ml" extra)
+    keep_dust: list[str] | None = None   # frames that dust removal leaves alone
     camera_wb: bool = False
     tiff_gamma: str = "linear"
     base_from: str | None = None     # shot of blank film for the base colour
@@ -529,6 +534,38 @@ def write_frames_check(frames: list[_FrameInfo], path: Path, cols: int = 6) -> N
     cv2.imwrite(str(path), np.vstack(rows), [cv2.IMWRITE_JPEG_QUALITY, 85])
 
 
+LOG_FILE = "negconv_log.json"
+
+
+def sheet_heading(settings: dict, film: str, first_scan: Path, n: int) -> tuple[str, str, str]:
+    """Contact sheet (title, details, credit) from the settings, the profile key and the first scan."""
+    name = find_profile(load_profiles(settings.get("profiles_file")), film).name
+    return (settings.get("title") or first_scan.resolve().parent.name.replace("_", " "),
+            _roll_details(name, settings.get("push", 0.0), n, io.read_date(first_scan)),
+            settings.get("credit") or "")
+
+
+def _frame_numbers(names: Iterable[str], paths: list[Path], setting: str, log: Callable[[str], None]) -> dict[str, int]:
+    """Frame name as the user wrote it -> frame number. Names that are not part of this run are skipped."""
+    stems = [p.stem for p in paths]
+    found = {}
+    for name in names:
+        try:
+            found[name] = stems.index(orient.match_frame(name, stems))
+        except ValueError as e:
+            log(f"  note: {setting} ignored: {e}")
+    return found
+
+
+def _hand_turns(turns: dict[str, int] | None, paths: list[Path], log: Callable[[str], None]) -> dict[int, int]:
+    """Frame number -> degrees for the turns set by hand."""
+    turns = turns or {}
+    for name, degrees in turns.items():
+        if not isinstance(degrees, int) or degrees % 90:
+            raise ValueError(f"turns: {name} must be 0, 90, 180 or 270 degrees, not {degrees!r}")
+    return {i: turns[name] % 360 for name, i in _frame_numbers(turns, paths, "turn", log).items()}
+
+
 def _roll_details(film: str, push: float, n: int, scanned) -> str:
     """The line under the contact sheet's title: film, push/pull, frames, scan date."""
     film = film.removeprefix("Generic ")
@@ -561,8 +598,14 @@ def convert_roll(
     tuning = tuning or Tuning()
     tuning.frame_auto = settings.frame_auto
     paths = [Path(p) for p in paths]
+    by_hand = _hand_turns(settings.turns, paths, log)
     # load first: a missing model should fail now, not after the whole roll is measured
     upright = orient.OrientationModel(log) if settings.auto_rotate else None
+    cleaner = dust.DustModel() if settings.dust else None
+    if cleaner and preview:              # at half size the picture itself is as sharp as dust: too many false hits
+        cleaner = None
+        log("  note: the preview shows the dust; it is only removed at full size")
+    untouched = set(_frame_numbers(settings.keep_dust or [], paths, "keep-dust", log).values()) if cleaner else set()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -725,16 +768,21 @@ def convert_roll(
                               skip_clipped=base_rate is not None))
 
     # ---- which way is up: judged on small cropped renders, so the whole roll can be compared first
-    turns = None
+    turns = [orient.Turn(by_hand[i], 1.0, "hand") if i in by_hand else None for i in range(len(frames))]
     if upright:
-        turns = orient.decide_turns([upright.predict(finish(i, f.small, True)[1]) for i, f in enumerate(frames)])
+        turns = orient.decide_turns([upright.predict(finish(i, f.small, True)[1]) for i, f in enumerate(frames)],
+                                    by_hand)
         for f in frames:
             f.small = None
 
     # ---- pass 2: render
-    reports, shots = [], []
+    reports, shots, cleaned = [], [], []
     for i, f in enumerate(frames):
-        base, out, info = finish(i, load(f.path, preview), settings.crop)
+        img = load(f.path, preview)
+        clean_it = cleaner is not None and i not in untouched
+        removed = dust.clean(img, an.box_slice(img.shape, f.box), cleaner) if clean_it else None
+        base, out, info = finish(i, img, settings.crop)
+        del img
         ys, xs = an.box_slice(f.clipped.shape, f.box)
         clip_pct = float(f.clipped[ys, xs].mean())
         frame_notes = [] if base_clipped else list(f.base.notes)
@@ -744,7 +792,11 @@ def convert_roll(
             lost = "brightest highlights print as flat white" if positive else \
                 "thinnest shadows print as flat black"
             frame_notes.append(f"{100 * clip_pct:.1f}% of the picture is clipped in the scan ({lost})")
-        turn = turns[i] if turns else None
+        if removed:
+            cleaned.append((f.path.stem, len(removed[0].spots), removed[1]))
+        elif clean_it:
+            frame_notes.append("dust not removed: so much was marked as dust that it is probably picture detail")
+        turn = turns[i]
         if turn:
             out = orient.rotate(out, turn.degrees)
             if turn.source == "roll":
@@ -769,8 +821,10 @@ def convert_roll(
             alignment=info["alignment"], density_range=round(info["density_range"], 3),
             midtone_gamma=round(info["midtone_gamma"], 3), contrast_k=round(rendering.k, 2),
             rotation=turn.degrees if turn else 0,
-            rotation_confidence=round(turn.confidence, 3) if turn else None,
+            rotation_confidence=round(turn.confidence, 3) if turn and turn.source != "hand" else None,
             rotation_source=turn.source if turn else None,
+            dust_spots=len(removed[0].spots) if removed else None,
+            dust_pct=round(100 * float(removed[0].mask.mean()), 3) if removed else None,
             notes=frame_notes + roll_notes,
         )
         reports.append(rep)
@@ -778,19 +832,22 @@ def convert_roll(
         if turn:
             turned = (", not rotated: unsure which way is up" if turn.source == "unsure"
                       else f", rotated {turn.degrees}° clockwise" if turn.degrees else ", already upright")
-            turned += " (unsure, follows the roll)" if turn.source == "roll" else ""
-        log(f"  wrote {stem}_pos  (range {rep.density_range}, midtone gamma {rep.midtone_gamma}{turned})")
+            turned += {"roll": " (unsure, follows the roll)", "hand": " (set by hand)"}.get(turn.source, "")
+        log(f"  wrote {stem}_pos  (range {rep.density_range}, midtone gamma {rep.midtone_gamma}{turned}"
+            + (f", {rep.dust_spots} dust spots removed" if removed else ", dust not removed" if clean_it else "") + ")")
 
-    (out_dir / "negconv_log.json").write_text(
+    (out_dir / LOG_FILE).write_text(
         json.dumps({"settings": asdict(settings),
                     "orientation_model": asdict(upright.version) if upright else None,
                     "reports": [asdict(r) for r in reports]}, indent=2)
     )
+    if cleaned:
+        dust.write_check(cleaned, out_dir / "dust_check.jpg", positive)
+        log("  wrote dust_check.jpg: what was removed, before and after")
     if shots:
-        contact.write_contact_sheet(
-            shots, out_dir / "contact_sheet.pdf", settings.title or paths[0].resolve().parent.name.replace("_", " "),
-            _roll_details(profile.name, settings.push, len(shots), io.read_date(paths[0])), settings.credit or "")
-        log("  wrote contact_sheet.pdf")
+        contact.write_contact_sheet(shots, out_dir / contact.SHEET_FILE,
+                                    *sheet_heading(asdict(settings), profile.key, paths[0], len(shots)))
+        log(f"  wrote {contact.SHEET_FILE}")
     return reports
 
 

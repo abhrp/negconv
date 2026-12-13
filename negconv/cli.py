@@ -12,12 +12,12 @@ from dataclasses import fields
 from pathlib import Path
 
 from . import __version__
+from .dust import DustError
 from .io import is_supported
 from .orient import OrientationError
 from .pipeline import Settings, Tuning, convert_roll
 from .profiles import load_profiles
-
-ROLL_FILE = "roll.json"
+from .turns import ROLL_FILE, turn_pictures
 
 
 def _contrast(value: str):
@@ -48,6 +48,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auto-rotate", action=argparse.BooleanOptionalAction, default=None,
                    help="turn pictures upright with a pretrained model (needs the 'ml' extra; "
                         "downloads the newest model, 81 MB, when it changes)")
+    p.add_argument("--turn", nargs="+", action="extend", metavar="FRAME=DEGREES",
+                   help="turn finished pictures clockwise from how they look now, e.g. --turn 5146=90 5156=270 "
+                        "(after converting, takes seconds; kept in roll.json for later conversions)")
+    p.add_argument("--dust", action=argparse.BooleanOptionalAction, default=None,
+                   help="remove dust and hairs (needs the 'ml' extra); look at dust_check.jpg afterwards")
+    p.add_argument("--keep-dust", nargs="+", metavar="FRAME",
+                   help="frames that --dust leaves alone, e.g. --keep-dust 5130 5153")
     p.add_argument("--base-from", help="shot of blank developed film to read the base colour from")
     p.add_argument("--camera-wb", action="store_true", default=None,
                    help="use the white balance stored in the RAW instead of fixed daylight")
@@ -103,6 +110,15 @@ def main(argv: list[str] | None = None) -> int:
         print("No supported scans found.", file=sys.stderr)
         return 1
 
+    out = Path(args.out).expanduser() if args.out else files[0].parent / "positives"
+    if args.turn:
+        try:
+            turn_pictures(files, out, args.turn)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        return 0
+
     known = {f.name for f in fields(Settings)}
     unknown = set(roll) - known
     if unknown:
@@ -116,11 +132,10 @@ def main(argv: list[str] | None = None) -> int:
         values["profiles_file"] = args.profiles
     settings = Settings(**values)
 
-    out = Path(args.out).expanduser() if args.out else files[0].parent / "positives"
     print(f"negconv: {len(files)} scan(s) -> {out}")
     try:
         convert_roll(files, out, settings, Tuning(), preview=args.preview, jpeg=args.jpeg)
-    except OrientationError as e:
+    except (OrientationError, DustError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     return 0

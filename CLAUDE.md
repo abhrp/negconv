@@ -12,7 +12,7 @@ simulated negatives (`tests/filmsim.py`); checked by eye on one real roll so far
 
 ```bash
 pip install -e ".[dev]"          # install with test deps (pytest, scikit-image)
-pip install -e ".[dev,ml]"       # plus ONNX Runtime for --auto-rotate
+pip install -e ".[dev,ml]"       # plus ONNX Runtime for --auto-rotate and --dust
 pytest -q                        # run tests (all simulated, no real scans needed)
 negconv <folder> -f portra400    # convert a roll; outputs to <folder>/positives/
 negconv --list-films             # list film profiles
@@ -28,6 +28,8 @@ python -m negconv ...            # same as the console script
 - `negconv/profiles.py` + `profiles.json` — film stocks and resolving look settings to numbers. Users can add `~/.negconv/profiles.json`.
 - `negconv/contact.py` — contact sheet of the finished pictures (PDF only, A3 upright, 300 dpi). User's choices: uniform frames, always 6 per row, always landscape; auto-rotate applies, and portrait shots are then laid on their side (`thumbnail`). Uses the bundled `fonts/Inter.ttf` (OFL): Pillow's built-in font has no accented letters. Not the same as `frames_check.jpg`, which shows scans and crops.
 - `negconv/orient.py` — optional auto-rotation: checks Hugging Face for the newest model each run, checksummed download to `~/.negconv/models`, fallback newest → last that worked → `TESTED`, prediction, lossless quarter turns.
+- `negconv/dust.py` + `models/dust.onnx` — `--dust`: U-Net (230k weights) marks dust in the linear scan, `repair` clones matching grain from nearby; `dust_check.jpg` shows before/after. Trained by `tools/train_dust.py` on simulated dust only; the same `features()` is used for training and inference, so changing it means retraining.
+- `negconv/turns.py` — `--turn`: turns finished files in place (relative to how they look), updates the log, contact sheet and `roll.json` `turns` (absolute, clockwise from the scan; the only file negconv writes next to the scans). `convert_roll` applies `Settings.turns` over the model's answer.
 - `negconv/cli.py` — argparse, `roll.json` handling.
 - `tests/filmsim.py` — film + scan simulator (characteristic curves, orange mask, push; `SLIDE` / `BW_SLIDE` + `expose_slide` for reversal film, `border_d` for a black slide border; `layout="strip"` with sprocket holes, or `layout="holder"` with a thin clear ring; `brightest_base > 1` clips the clear film).
 - `tests/test_pipeline.py` — tests that score output against the simulated originals.
@@ -60,6 +62,7 @@ Each stage is a small, separately testable function on purpose: it maps 1:1 to a
 - **`--exposure` is applied after the auto-exposure limits**, so it always has an effect.
 - **Slides are reproduced, not reinterpreted** (`render_positive`). Default contrast is k = 0 with the slide's own density range (resolve subtracts the `normal` preset's k for positive profiles), no auto exposure, white = roll's brightest highlight (shared level, so dark slides stay dark), only the light's cast is removed. The negative path must stay untouched by slide changes.
 - **Slide crops come from a black border** (`find_frame_positive`): border = darker than 1 % of the brightest light, or clipped (sprocket holes). The image is averaged down, not subsampled, because the border is at the noise floor.
+- **Dust is found in the scan, where it is always darker**, so one model serves negatives and slides. The fill is copied film, never generated. False hits cost real detail, so `SEED` is strict, frames with too much "dust" are left alone, and preview size is skipped (pictures look as sharp as dust there). To improve it, add what it got wrong to the *picture* side of the simulation (`draw_lights`), and judge on real scans that were not used for training.
 - **ML measures or repairs; it never does the conversion.** Models are optional (`ml` extra, imported lazily, off by default), run locally, and log what they decided with a confidence. The orientation model auto-updates (user's choice, not pinned): downloads must match the SHA-256 the hub publishes, must load and return four values, and the version used goes in `negconv_log.json`; `orient.TESTED` is the fallback. Unsure = follow the roll if enough frames are sure, and mark it for checking; otherwise leave the picture alone (`orient.decide_turns`). Check each model's licence: several film/white-balance models are non-commercial or all rights reserved.
 
 ## Working conventions
@@ -71,4 +74,4 @@ Each stage is a small, separately testable function on purpose: it maps 1:1 to a
 
 ## Not supported yet
 
-Slide auto-detection (needs `-f`), dust/scratch removal, mirrored-film detection, colour calibration matrices. Roadmap in `README.md`: calibrate → real-scan test set → C++ core (pybind11, Python stays the reference) → GUI → extras.
+Slide auto-detection (needs `-f`), repair of dark scratches, mirrored-film detection, colour calibration matrices. Roadmap in `README.md`: calibrate → real-scan test set → C++ core (pybind11, Python stays the reference) → GUI → extras.
