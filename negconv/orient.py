@@ -2,11 +2,12 @@
 
 It only *measures* (how likely each quarter turn is). The roll helps where one
 picture is not enough (decide_turns), and the pixels are turned in exact quarter
-turns, never resampled. Needs `pip install -e ".[ml]"`.
+turns, never resampled.
 
 Every run asks Hugging Face for the newest version of the model and downloads it
-if it changed. Without a connection the saved one is used. Pictures are never
-sent anywhere.
+if it changed. Without a connection the saved one is used, or the one that comes
+with the published package (a source checkout does not have it, see
+tools/build_package.py). Pictures are never sent anywhere.
 
 Model: DuarteBarbosa/deep-image-orientation-detection (EfficientNetV2-S, MIT licence).
 """
@@ -15,17 +16,20 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import ssl
 import tempfile
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
+import certifi
 import numpy as np
 
 HUB = "https://huggingface.co"
 REPO = "DuarteBarbosa/deep-image-orientation-detection"
 MODEL_DIR = Path.home() / ".negconv" / "models"
+BUNDLED_DIR = Path(__file__).with_name("models")
 CURRENT = "orientation_model.json"   # in MODEL_DIR: the version that last worked
 CHECK_TIMEOUT = 5                    # seconds; a slow network should not hold up a conversion
 
@@ -73,9 +77,15 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _open(url: str, timeout: float):
+    context = ssl.create_default_context()           # the computer's own certificates, if it has any
+    context.load_verify_locations(certifi.where())
+    return urllib.request.urlopen(url, timeout=timeout, context=context)
+
+
 def newest_version() -> ModelVersion:
     """The most recently published ONNX file of the model. Raises OSError or ValueError."""
-    with urllib.request.urlopen(f"{HUB}/api/models/{REPO}/tree/main?expand=true", timeout=CHECK_TIMEOUT) as resp:
+    with _open(f"{HUB}/api/models/{REPO}/tree/main?expand=true", CHECK_TIMEOUT) as resp:
         entries = json.load(resp)
     try:
         models = [e for e in entries if e["type"] == "file" and e["path"].endswith(".onnx")
@@ -97,15 +107,16 @@ def saved_version() -> ModelVersion:
 def fetch(version: ModelVersion, log: Callable[[str], None] = print) -> Path:
     """Local file of this version, downloaded if needed. Only a file with the right checksum is used."""
     path = version.path
-    if path.is_file() and _sha256(path) == version.sha256:
-        return path
+    for have in (BUNDLED_DIR / version.file, path):
+        if have.is_file() and _sha256(have) == version.sha256:
+            return have
     log(f"downloading the orientation model {version.file} to {path}")
     tmp = None
     try:
         MODEL_DIR.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(dir=MODEL_DIR, suffix=".part")
         tmp = Path(name)
-        with os.fdopen(fd, "wb") as out, urllib.request.urlopen(version.url, timeout=60) as resp:
+        with os.fdopen(fd, "wb") as out, _open(version.url, 60) as resp:
             while chunk := resp.read(1 << 20):
                 out.write(chunk)
         if _sha256(tmp) != version.sha256:
@@ -127,7 +138,7 @@ class OrientationModel:
         try:
             import onnxruntime  # noqa: F401  (fail before any download)
         except ImportError as e:
-            raise OrientationError('auto-rotate needs ONNX Runtime: pip install -e ".[ml]"') from e
+            raise OrientationError('auto-rotate needs ONNX Runtime: pip install onnxruntime') from e
         saved = saved_version()
         candidates = [saved, TESTED]
         try:
@@ -150,7 +161,11 @@ class OrientationModel:
             log(f"orientation model updated: {saved.file} -> {version.file}")
             if saved != TESTED:
                 saved.path.unlink(missing_ok=True)
-        (MODEL_DIR / CURRENT).write_text(json.dumps(asdict(version), indent=2))
+        try:
+            MODEL_DIR.mkdir(parents=True, exist_ok=True)
+            (MODEL_DIR / CURRENT).write_text(json.dumps(asdict(version), indent=2))
+        except OSError as e:
+            log(f"could not remember which orientation model was used ({e})")
 
     @staticmethod
     def _load(path: Path):

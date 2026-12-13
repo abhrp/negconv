@@ -5,13 +5,30 @@ folder of RAW files from one roll, tell it the film stock (and push/pull if any)
 and it writes finished 16-bit TIFFs (or smaller JPEGs, see `--quality`).
 
 ```bash
-pip install -e .                     # numpy, rawpy (LibRaw), tifffile, opencv, pillow
 negconv ~/scans/roll-042 -f portra400 -p 1 -c high -s sharp --jpeg
 ```
 
 Status: working prototype, tested on simulated negatives (see `tests/filmsim.py`) and one real B&W roll. Expect to tune it on your own scans; the plan for that is at the end.
 
 ---
+
+## Install
+
+Needs Python 3.10 or newer. The package (76 MB) has everything inside, including both models, so `--auto-rotate` and `--dust` work without
+downloading anything else:
+
+```bash
+pip install negconv-0.1.0-py3-none-any.whl
+```
+
+From a source checkout, for development:
+
+```bash
+pip install -e ".[dev]"
+```
+
+The checkout does not contain the orientation model; the first `--auto-rotate` downloads it (81 MB). To build the package, see
+[Building a release](#building-a-release).
 
 ## Everyday use
 
@@ -91,7 +108,6 @@ a JPEG again at high quality, so a turned `low` or `medium` picture becomes abou
 ## Dust and hairs
 
 ```bash
-pip install -e ".[ml]"                   # adds ONNX Runtime
 negconv ~/scans/roll-042 --dust
 ```
 
@@ -124,7 +140,6 @@ A 36-exposure roll fits on one page; longer rolls continue on more pages. Put `"
 ## Auto-rotation
 
 ```bash
-pip install -e ".[ml]"                   # adds ONNX Runtime
 negconv ~/scans/roll-042 --auto-rotate   # or "auto_rotate": true in roll.json
 ```
 
@@ -148,8 +163,9 @@ from the scan (`"turns": {"_DSF5146": 270}`), and every later conversion uses it
 
 Every `--auto-rotate` run asks Hugging Face for the newest version of the model and downloads it (81 MB,
 checksum verified) to `~/.negconv/models/` if it changed. Offline, or if a new version does not work, the last
-one that worked is used. `negconv_log.json` records which version turned your pictures; if results change
-after an update, look there. Everything runs on your computer; your pictures are not uploaded. Model:
+one that worked is used, or the one that came with the package. `negconv_log.json` records which version turned your pictures; if results change
+after an update, look there. Everything runs on your computer; your pictures are not uploaded, and negconv switches off the usage
+statistics that ONNX Runtime sends to Microsoft by default. Model:
 [deep-image-orientation-detection](https://huggingface.co/DuarteBarbosa/deep-image-orientation-detection) (MIT).
 
 ## Slide film (E-6)
@@ -254,6 +270,17 @@ tests/
 
 Run the tests with `pip install -e ".[dev]" && pytest -q`.
 
+### Building a release
+
+```bash
+python tools/build_package.py            # writes the wheel and source archive to dist/
+```
+
+This fetches the tested orientation model, checks its checksum, builds from a clean copy of the repository and checks that
+everything is inside. The version number is in `negconv/__init__.py`. To publish on PyPI afterwards:
+`twine check dist/*`, then `twine upload dist/*`. PyPI never lets you replace a version, so try TestPyPI first
+(`twine upload -r testpypi dist/*`).
+
 Speed: a 29 MP frame takes about 5 s and 2.8 GB of RAM in pure numpy (plus RAW decoding).
 That is the main reason to write a C++ core.
 
@@ -282,3 +309,10 @@ That is the main reason to write a C++ core.
    Previews use the half-size pass that already exists.
 5. **Extras.** Scratch repair, reading DX edge codes to pick the
    profile automatically.
+
+## Licence
+
+negconv is released under the MIT licence, see `LICENSE`.
+
+The orientation model (MIT, built on a BSD-licensed network) and the Inter typeface (SIL OFL) are the work of others; see
+`THIRD_PARTY_NOTICES.md`. The dust model was trained for negconv on public domain photos.

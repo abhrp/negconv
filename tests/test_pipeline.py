@@ -563,12 +563,10 @@ class _FakeHub:
         monkeypatch.setattr(orient, "HUB", self.root.as_uri())
         monkeypatch.setattr(orient, "MODEL_DIR", tmp_path / "models")
         self.index = self.root / "api"
-        real_open = orient.urllib.request.urlopen
 
-        def urlopen(url, timeout):                                # file:// URLs have no query string
-            return real_open(self.index.as_uri() if "/api/models/" in url else url, timeout=timeout)
-
-        monkeypatch.setattr(orient.urllib.request, "urlopen", urlopen)
+        real_open = orient._open
+        monkeypatch.setattr(orient, "_open", lambda url, timeout:   # file:// URLs have no query string
+                            real_open(self.index.as_uri() if "/api/models/" in url else url, timeout))
         self.tested = self.publish("model_v1.onnx", b"v1", "2025-01-01")
         monkeypatch.setattr(orient, "TESTED", self.tested)
 
@@ -635,6 +633,24 @@ def test_orientation_model_offline_and_never_downloaded(hub):
         _used()
 
 
+def test_orientation_model_in_the_package_needs_no_download(hub, tmp_path, monkeypatch):
+    package = tmp_path / "package"
+    monkeypatch.setattr(orient, "BUNDLED_DIR", package)
+    package.mkdir()
+    (package / "model_v1.onnx").write_bytes(b"v1")
+    log = []
+    assert _used(log) == hub.tested and log == [] and not hub.tested.path.exists()
+    v2 = hub.publish("model_v2.onnx", b"v2", "2025-02-01")        # a newer one still replaces it
+    assert _used() == v2
+    hub.go_offline()
+    v2.path.unlink()                                              # nothing saved, no connection
+    assert _used() == hub.tested
+    (package / "model_v1.onnx").write_bytes(b"damaged")
+    with pytest.raises(orient.OrientationError, match="could not download"):
+        _used()
+    assert (package / "model_v1.onnx").read_bytes() == b"damaged"   # never writes into the package
+
+
 @pytest.mark.parametrize("content, sha", [(b"broken", None), (b"tampered", "0" * 64)])
 def test_bad_orientation_model_update_falls_back(hub, content, sha):
     v2 = hub.publish("model_v2.onnx", b"v2", "2025-02-01")
@@ -663,12 +679,12 @@ def test_cli_auto_rotate_flag_and_missing_install(tmp_path, monkeypatch, capsys)
     (folder / "roll.json").write_text(json.dumps({"auto_rotate": True}))
     monkeypatch.setitem(sys.modules, "onnxruntime", None)        # as if not installed
     assert main([str(folder), "--preview"]) == 1                 # asked for in roll.json
-    assert ".[ml]" in capsys.readouterr().err
+    assert "pip install onnxruntime" in capsys.readouterr().err
     assert not (folder / "positives").exists()                   # failed before any work
     assert main([str(folder), "--preview", "--no-auto-rotate"]) == 0  # CLI flag wins
 
 
-@pytest.mark.skipif(not orient.TESTED.path.is_file(),
+@pytest.mark.skipif(not any((d / orient.TESTED.file).is_file() for d in (orient.BUNDLED_DIR, orient.MODEL_DIR)),
                     reason="orientation model not downloaded (run negconv --auto-rotate once)")
 @pytest.mark.parametrize("stock", [fs.COLOR_NEG, fs.BW_NEG])
 def test_real_orientation_model_on_converted_frames(tmp_path, monkeypatch, stock):
@@ -785,11 +801,25 @@ def test_dust_removal_in_the_pipeline(tmp_path, monkeypatch, stock, film):
     assert any("dust not removed" in n for n in json.loads((tmp_path / "all" / "negconv_log.json").read_text())["reports"][0]["notes"])
 
 
-def test_dust_needs_the_ml_extra(tmp_path, monkeypatch, capsys):
+def test_models_send_and_store_no_usage_data(tmp_path):
+    """ONNX Runtime's telemetry would leave a device id and a queue of events in the home folder."""
+    import os
+    import subprocess
+
+    pytest.importorskip("onnxruntime")
+    env = {k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"}
+    for name in ("HOME", "USERPROFILE", "LOCALAPPDATA", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
+        env[name] = str(tmp_path)
+    subprocess.run([sys.executable, "-c", "from negconv.dust import DustModel; DustModel()"], check=True, env=env,
+                   cwd=Path(__file__).parents[1])
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+
+def test_dust_needs_onnx_runtime(tmp_path, monkeypatch, capsys):
     _write_roll(tmp_path / "roll")
     monkeypatch.setitem(sys.modules, "onnxruntime", None)
     assert main([str(tmp_path / "roll"), "--dust"]) == 1
-    assert ".[ml]" in capsys.readouterr().err
+    assert "pip install onnxruntime" in capsys.readouterr().err
     assert not (tmp_path / "roll" / "positives").exists()
 
 

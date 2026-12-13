@@ -11,7 +11,7 @@ would print white) and on slides alike.
    adjusted to the brightness around the spot, so the grain stays real. Nothing
    is invented by a network.
 
-Needs `pip install -e ".[ml]"`. Runs on this computer; the model is part of negconv.
+Runs on this computer; the model is part of negconv.
 """
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ class DustModel:
         try:
             import onnxruntime as ort
         except ImportError as e:
-            raise DustError('dust removal needs ONNX Runtime: pip install -e ".[ml]"') from e
+            raise DustError('dust removal needs ONNX Runtime: pip install onnxruntime') from e
         self._session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
 
     def probability(self, d: np.ndarray) -> np.ndarray:

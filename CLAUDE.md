@@ -11,12 +11,12 @@ simulated negatives (`tests/filmsim.py`); checked by eye on one real roll so far
 ## Commands
 
 ```bash
-pip install -e ".[dev]"          # install with test deps (pytest, scikit-image)
-pip install -e ".[dev,ml]"       # plus ONNX Runtime for --auto-rotate and --dust
+pip install -e ".[dev]"          # install with test and build deps
 pytest -q                        # run tests (all simulated, no real scans needed)
 negconv <folder> -f portra400    # convert a roll; outputs to <folder>/positives/
 negconv --list-films             # list film profiles
 python -m negconv ...            # same as the console script
+python tools/build_package.py    # wheel + sdist in dist/, with both models inside
 ```
 
 ## Layout
@@ -31,6 +31,7 @@ python -m negconv ...            # same as the console script
 - `negconv/dust.py` + `models/dust.onnx` — `--dust`: U-Net (230k weights) marks dust in the linear scan, `repair` clones matching grain from nearby; `dust_check.jpg` shows before/after. Trained by `tools/train_dust.py` on simulated dust only; the same `features()` is used for training and inference, so changing it means retraining.
 - `negconv/turns.py` — `--turn`: turns finished files in place (relative to how they look), updates the log, contact sheet and `roll.json` `turns` (absolute, clockwise from the scan; the only file negconv writes next to the scans). `convert_roll` applies `Settings.turns` over the model's answer.
 - `negconv/naming.py` — finished pictures are `<film>_<DDMMYYYY>_<NN>.tiff/.jpg` (user's choice). Number and date come from the scan folder, not from the inputs, so one frame converted alone keeps its name. `match_frame` finds frames by scan or picture name. Inside the code, log, `roll.json` and contact sheet, frames are still identified by their scan (`FrameReport.file`); `FrameReport.files` lists what was written. `_refuse_other_roll` stops two rolls with equal names from overwriting each other.
+- `tools/build_package.py` — release build. The orientation model (81 MB) is not in git: the script adds `orient.TESTED` to a clean copy and builds there; `orient.fetch` uses it from `BUNDLED_DIR` if its checksum fits, else `~/.negconv/models`. Keep each archive under PyPI's 100 MB, and update `THIRD_PARTY_NOTICES.md` when bundled work changes. Version: `negconv/__init__.py`.
 - `negconv/cli.py` — argparse, `roll.json` handling.
 - `tests/filmsim.py` — film + scan simulator (characteristic curves, orange mask, push; `SLIDE` / `BW_SLIDE` + `expose_slide` for reversal film, `border_d` for a black slide border; `layout="strip"` with sprocket holes, or `layout="holder"` with a thin clear ring; `brightest_base > 1` clips the clear film).
 - `tests/test_pipeline.py` — tests that score output against the simulated originals.
@@ -64,7 +65,7 @@ Each stage is a small, separately testable function on purpose: it maps 1:1 to a
 - **Slides are reproduced, not reinterpreted** (`render_positive`). Default contrast is k = 0 with the slide's own density range (resolve subtracts the `normal` preset's k for positive profiles), no auto exposure, white = roll's brightest highlight (shared level, so dark slides stay dark), only the light's cast is removed. The negative path must stay untouched by slide changes.
 - **Slide crops come from a black border** (`find_frame_positive`): border = darker than 1 % of the brightest light, or clipped (sprocket holes). The image is averaged down, not subsampled, because the border is at the noise floor.
 - **Dust is found in the scan, where it is always darker**, so one model serves negatives and slides. The fill is copied film, never generated. False hits cost real detail, so `SEED` is strict, frames with too much "dust" are left alone, and preview size is skipped (pictures look as sharp as dust there). To improve it, add what it got wrong to the *picture* side of the simulation (`draw_lights`), and judge on real scans that were not used for training.
-- **ML measures or repairs; it never does the conversion.** Models are optional (`ml` extra, imported lazily, off by default), run locally, and log what they decided with a confidence. The orientation model auto-updates (user's choice, not pinned): downloads must match the SHA-256 the hub publishes, must load and return four values, and the version used goes in `negconv_log.json`; `orient.TESTED` is the fallback. Unsure = follow the roll if enough frames are sure, and mark it for checking; otherwise leave the picture alone (`orient.decide_turns`). Check each model's licence: several film/white-balance models are non-commercial or all rights reserved.
+- **ML measures or repairs; it never does the conversion.** Models are off by default, run locally (ONNX Runtime, imported lazily, its telemetry switched off in `negconv/__init__.py`), and log what they decided with a confidence. The orientation model auto-updates (user's choice, not pinned): downloads must match the SHA-256 the hub publishes, must load and return four values, and the version used goes in `negconv_log.json`; `orient.TESTED` is the fallback. Unsure = follow the roll if enough frames are sure, and mark it for checking; otherwise leave the picture alone (`orient.decide_turns`). Check each model's licence: several film/white-balance models are non-commercial or all rights reserved.
 
 ## Working conventions
 

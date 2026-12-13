@@ -46,13 +46,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-crop", dest="crop", action="store_false", default=None,
                    help="keep the film border instead of cropping to the picture")
     p.add_argument("--auto-rotate", action=argparse.BooleanOptionalAction, default=None,
-                   help="turn pictures upright with a pretrained model (needs the 'ml' extra; "
-                        "downloads the newest model, 81 MB, when it changes)")
+                   help="turn pictures upright with a pretrained model "
+                        "(checks for a newer version and downloads it, 81 MB, when it changes)")
     p.add_argument("--turn", nargs="+", action="extend", metavar="FRAME=DEGREES",
                    help="turn finished pictures clockwise from how they look now, e.g. --turn 5146=90 5156=270 "
                         "(after converting, takes seconds; kept in roll.json for later conversions)")
     p.add_argument("--dust", action=argparse.BooleanOptionalAction, default=None,
-                   help="remove dust and hairs (needs the 'ml' extra); look at dust_check.jpg afterwards")
+                   help="remove dust and hairs; look at dust_check.jpg afterwards")
     p.add_argument("--keep-dust", nargs="+", metavar="FRAME",
                    help="frames that --dust leaves alone, e.g. --keep-dust 5130 5153")
     p.add_argument("--base-from", help="shot of blank developed film to read the base colour from")

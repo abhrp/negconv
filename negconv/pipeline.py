@@ -362,9 +362,9 @@ class Settings:
     balance: str = "auto"            # auto | roll | frame
     frame_auto: float = 0.5          # see Tuning.frame_auto
     crop: bool = True
-    auto_rotate: bool = False        # turn pictures upright (needs the "ml" extra)
+    auto_rotate: bool = False        # turn pictures upright
     turns: dict[str, int] | None = None   # frame name -> degrees clockwise from the scan, set by hand
-    dust: bool = False               # remove dust and hairs (needs the "ml" extra)
+    dust: bool = False               # remove dust and hairs
     keep_dust: list[str] | None = None   # frames that dust removal leaves alone
     camera_wb: bool = False
     tiff_gamma: str = "linear"

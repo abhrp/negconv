@@ -1,0 +1,4 @@
+include THIRD_PARTY_NOTICES.md
+recursive-include tests *.py
+recursive-include tools *.py
+recursive-include examples *.json
