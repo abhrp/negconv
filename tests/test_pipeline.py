@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import filmsim as fs  # noqa: E402
 
 from negconv import analysis as an  # noqa: E402
-from negconv import contact, dust  # noqa: E402
+from negconv import contact, dust, io  # noqa: E402
 from negconv import orient  # noqa: E402
 from negconv import pipeline as pl  # noqa: E402
 from negconv.cli import main  # noqa: E402
@@ -889,6 +889,74 @@ def test_cli_reads_roll_json_and_writes_outputs(tmp_path):
     assert log["settings"]["film"] == "gold200"        # from roll.json
     assert log["settings"]["contrast"] == "high"       # CLI flag wins
     assert log["settings"]["sharpness"] == "soft"
+
+
+@pytest.mark.parametrize("stock, film", [(fs.COLOR_NEG, "gold200"), (fs.BW_NEG, "hp5")])
+def test_quality_levels_go_from_small_to_lossless(tmp_path, monkeypatch, stock, film):
+    from PIL import Image
+
+    monkeypatch.setitem(io.QUALITY, "low", io.JpegLevel(io.QUALITY["low"].quality, 300))   # test scans are small
+    folder = tmp_path / "roll"
+    _write_roll(folder, stock=stock)
+    (folder / "roll.json").write_text(json.dumps({"film": film, "quality": "medium"}))
+    exact, real = [], io.save_picture
+    monkeypatch.setattr(io, "save_picture", lambda d, stem, img, q: exact.append(img) or real(d, stem, img, q))
+
+    sizes, errors = [], []
+    for level, flags in (("low", ["-q", "low"]), ("medium", []), ("high", ["--quality", "high", "--jpeg"]),
+                         ("lossless", ["-q", "lossless"])):
+        out = tmp_path / level
+        assert main([str(folder), *flags, "-o", str(out)]) == 0
+        ext = "tif" if level == "lossless" else "jpg"
+        files = sorted(p.name for p in out.glob("*_pos.*"))
+        assert files == [f"frame{i:02d}_pos.{ext}" for i in (1, 2, 3)]
+        log = json.loads((out / "negconv_log.json").read_text())
+        assert log["settings"]["quality"] == level and [f for r in log["reports"] for f in r["files"]] == files
+        sizes.append(sum((out / f).stat().st_size for f in files))
+        picture = exact[-3]                                            # frame 1 as the pipeline computed it
+        if level == "lossless":
+            got = tifffile.imread(out / files[0])
+            assert np.array_equal(got, np.round(np.clip(picture, 0, 1) * 65535).astype(np.uint16))   # every value kept
+            assert sizes[-1] < 3 * got.nbytes                          # and still smaller than uncompressed
+            continue
+        with Image.open(out / files[0]) as im:
+            got = np.asarray(im).astype(np.float32) / 255
+        if level == "low":
+            assert max(got.shape[:2]) == 300
+            assert abs(got.shape[1] / got.shape[0] - picture.shape[1] / picture.shape[0]) < 0.01
+        else:
+            assert got.shape == picture.shape
+            errors.append(np.abs(got - picture).mean())
+    assert sizes == sorted(sizes)
+    assert errors[1] < errors[0] < 0.02
+
+
+def test_changing_quality_in_the_same_folder(tmp_path, capsys):
+    """Old pictures stay, the user is told, and the contact sheet is remade from the new ones."""
+    folder, out = tmp_path / "roll", tmp_path / "roll" / "positives"
+    _write_roll(folder)
+    assert main([str(folder)]) == 0
+    assert "earlier run" not in capsys.readouterr().out
+    assert main([str(folder), "-q", "high", "--exposure", "1"]) == 0
+    assert "3 picture(s) from an earlier run" in capsys.readouterr().out
+    assert len(list(out.glob("*_pos.tif"))) == 3
+    sheets, real = [], contact.write_contact_sheet
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(contact, "write_contact_sheet", lambda shots, *a: sheets.append(shots) or real(shots, *a))
+        assert main([str(folder), "--turn", "01=180"]) == 0
+    from PIL import Image
+    with Image.open(out / "frame02_pos.jpg") as im:
+        new = contact.thumbnail(np.asarray(im).astype(np.float32) / 255)
+    assert np.array_equal(sheets[0][1].picture, new)
+
+
+def test_unknown_quality_in_roll_json_stops_before_any_work(tmp_path, capsys):
+    folder = tmp_path / "roll"
+    _write_roll(folder)
+    (folder / "roll.json").write_text(json.dumps({"quality": "best"}))
+    assert main([str(folder)]) == 1
+    assert "unknown quality 'best': expected low, medium, high, lossless" in capsys.readouterr().err
+    assert not (folder / "positives").exists()
 
 
 def test_cli_out_option_writes_to_chosen_folder(tmp_path):

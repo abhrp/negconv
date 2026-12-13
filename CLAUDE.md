@@ -21,7 +21,7 @@ python -m negconv ...            # same as the console script
 
 ## Layout
 
-- `negconv/io.py` — load RAW (rawpy/LibRaw) / TIFF as linear float32; save TIFF16 / JPEG.
+- `negconv/io.py` — load RAW (rawpy/LibRaw) / TIFF as linear float32; save TIFF16 (ZIP + predictor, pixel-identical) / JPEG. `QUALITY` holds the `--quality` levels (low, medium, high JPEG; lossless TIFF, the default); they only affect how the finished picture is saved, never the conversion.
 - `negconv/analysis.py` — film-base estimate, colour vs B&W classification, picture-area detection (`find_frame` / `detect_frame` for negatives, `find_frame_positive` for slides, both via `frame_from_border`), density conversion.
 - `negconv/pipeline.py` — the conversion stages, `Settings` (user options), `Tuning` (internal constants), two-pass `convert_roll`, roll-level `decide_base` / `reconcile_frames`, `frames_check.jpg` crop overview. Slides: `slide_levels` + `render_positive`.
 - `negconv/tone.py` — paper curve, auto exposure (midtone gamma), saturation, sharpen/soften, sRGB encode.

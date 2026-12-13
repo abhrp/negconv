@@ -2,7 +2,7 @@
 
 Automatic film negative → positive conversion for **camera scans**, and slide (E-6) scanning too. Point it at a
 folder of RAW files from one roll, tell it the film stock (and push/pull if any),
-and it writes finished 16-bit TIFFs.
+and it writes finished 16-bit TIFFs (or smaller JPEGs, see `--quality`).
 
 ```bash
 pip install -e .                     # numpy, rawpy (LibRaw), tifffile, opencv, pillow
@@ -39,9 +39,11 @@ Command-line flags override `roll.json`, which overrides the film profile's defa
 | `--auto-rotate` | | Turn every picture upright (see below). `--no-auto-rotate` overrides `roll.json`. |
 | `--dust` | | Remove dust and hairs (see below). `--keep-dust 5130 5153` leaves single frames alone. |
 | `--turn` | `FRAME=DEGREES` ... | Turn finished pictures by hand, e.g. `--turn 5146=90` (see below). |
+| `-q / --quality` | `low` `medium` `high` `lossless` | Size and quality of the finished files (see below). Default `lossless`. |
+| `--jpeg` | | Also write JPEGs next to the lossless TIFFs. |
 | `--title`, `--credit` | text | Contact sheet heading (default: the folder's name) and your name or studio. |
 | `--no-contact-sheet` | | Skip the contact sheet. |
-| `--preview` | | Half size, JPEG only: quick look at a whole roll. |
+| `--preview` | | Half size, JPEG only: quick look at a whole roll. Ignores `--quality`. |
 | `-o / --out` | a folder | Where to write results (created if missing). Default `<folder>/positives/`. |
 
 Outputs go to `<folder>/positives/`, or the folder given with `-o`. More files are written there:
@@ -53,6 +55,28 @@ Outputs go to `<folder>/positives/`, or the folder given with `-o`. More files a
   Look at this first if a crop seems wrong.
 - `negconv_log.json` records what was measured and decided for each frame, including the crop
   source and how much of the picture was clipped in the scan.
+
+## Output quality
+
+```bash
+negconv ~/scans/roll-042 -q high         # or "quality": "high" in roll.json
+```
+
+| Level | File | Size per frame* | For |
+|---|---|---|---|
+| `low` | JPEG, long side 2048 pixels | 0.4 MB | sending, posting |
+| `medium` | JPEG, full size | 2 MB | viewing, small prints |
+| `high` | JPEG, full size, very light compression | 4 MB | prints, archive of finished pictures |
+| `lossless` | 16-bit TIFF, full size | 24 MB | editing, master files |
+
+\* Average of four 14 MP black-and-white frames with strong grain. Colour TIFFs are about three times as large.
+
+`lossless` keeps every 16-bit value negconv calculated. The TIFFs are ZIP-compressed, which makes them smaller without
+changing a pixel. JPEGs have 8 bits per channel, so choose `lossless` if you want to edit the pictures further. The level only
+changes the files: every conversion is calculated at full size and 16-bit precision or better, so a lower level is not faster.
+
+Changing the level does not delete pictures from an earlier run; negconv tells you if some are left. `--turn` saves
+a JPEG again at high quality, so a turned `low` or `medium` picture becomes about twice as large.
 
 ## Dust and hairs
 
@@ -166,7 +190,7 @@ RAW ──LibRaw──► linear camera RGB
   3 normalise   x = (A − black) / range           0 = scene black, 1 = scene white
   4 exposure    x ** g                            median tone lands on a fixed output brightness
   5 paper       10^(−print_range·(1 − S(x)))      log exposure → print density → light
-  6 look        saturation, sharp/soft, crop      → 16-bit sRGB TIFF
+  6 look        saturation, sharp/soft, crop      → sRGB, 16-bit TIFF or JPEG
 ```
 
 A few design decisions are worth knowing about:

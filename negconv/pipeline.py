@@ -89,6 +89,7 @@ class FrameReport:
     rotation_source: str | None = None         # "model", "roll" (unsure, follows the roll), "unsure", "hand"
     dust_spots: int | None = None        # dust and hairs removed; None = not done for this frame
     dust_pct: float | None = None        # % of the picture that was filled
+    files: list[str] = field(default_factory=list)     # finished pictures written
     notes: list[str] = field(default_factory=list)
 
 
@@ -367,6 +368,7 @@ class Settings:
     tiff_gamma: str = "linear"
     base_from: str | None = None     # shot of blank film for the base colour
     profiles_file: str | None = None
+    quality: str = "lossless"        # finished files, see io.QUALITY
     contact_sheet: bool = True       # contact_sheet.pdf of the finished pictures (A5)
     title: str | None = None         # contact sheet heading (default: the scan folder's name)
     credit: str | None = None        # contact sheet, top right: photographer or studio
@@ -595,6 +597,8 @@ def convert_roll(
     and a frame full of blue sky is not 'corrected' to grey.
     Pass 2 renders each frame at full size with those numbers.
     """
+    if settings.quality not in io.QUALITY:          # from roll.json; fail before any work is done
+        raise ValueError(f"unknown quality '{settings.quality}': expected {', '.join(io.QUALITY)}")
     tuning = tuning or Tuning()
     tuning.frame_auto = settings.frame_auto
     paths = [Path(p) for p in paths]
@@ -776,7 +780,7 @@ def convert_roll(
             f.small = None
 
     # ---- pass 2: render
-    reports, shots, cleaned = [], [], []
+    reports, shots, cleaned, leftovers = [], [], [], []
     for i, f in enumerate(frames):
         img = load(f.path, preview)
         clean_it = cleaner is not None and i not in untouched
@@ -807,10 +811,14 @@ def convert_roll(
         stem = f.path.stem
         if settings.contact_sheet:
             shots.append(contact.Shot(stem, contact.thumbnail(out)))
-        if jpeg or preview:
-            io.save_jpeg(out_dir / f"{stem}_pos.jpg", out)
+        written = []
         if not preview:
-            io.save_tiff16(out_dir / f"{stem}_pos.tif", out)
+            written.append(io.save_picture(out_dir, stem, out, settings.quality).name)
+        if preview or (jpeg and io.QUALITY[settings.quality] is None):
+            io.save_jpeg(out_dir / f"{stem}_pos.jpg", out)
+            written.append(f"{stem}_pos.jpg")
+        leftovers += [name for name in (f"{stem}_pos.tif", f"{stem}_pos.jpg")
+                      if name not in written and (out_dir / name).is_file()]
         rep = FrameReport(
             file=f.path.name, film=profile.key, film_class=profile.film_class,
             base_rgb=[float(v) for v in base],
@@ -825,6 +833,7 @@ def convert_roll(
             rotation_source=turn.source if turn else None,
             dust_spots=len(removed[0].spots) if removed else None,
             dust_pct=round(100 * float(removed[0].mask.mean()), 3) if removed else None,
+            files=written,
             notes=frame_notes + roll_notes,
         )
         reports.append(rep)
@@ -841,6 +850,9 @@ def convert_roll(
                     "orientation_model": asdict(upright.version) if upright else None,
                     "reports": [asdict(r) for r in reports]}, indent=2)
     )
+    if leftovers:
+        log(f"  note: {len(leftovers)} picture(s) from an earlier run in another format are still there, "
+            f"e.g. {leftovers[0]}")
     if cleaned:
         dust.write_check(cleaned, out_dir / "dust_check.jpg", positive)
         log("  wrote dust_check.jpg: what was removed, before and after")

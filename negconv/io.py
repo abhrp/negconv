@@ -4,6 +4,7 @@ Everything inside the pipeline is float32, linear, HxWx3, with 1.0 = sensor clip
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -15,6 +16,20 @@ RAW_EXTS = {
 }
 TIFF_EXTS = {".tif", ".tiff"}
 SUPPORTED_EXTS = RAW_EXTS | TIFF_EXTS
+
+
+@dataclass(frozen=True)
+class JpegLevel:
+    quality: int
+    max_side: int | None = None  # shrink the picture to this many pixels on its long side
+
+
+QUALITY: dict[str, JpegLevel | None] = {
+    "low": JpegLevel(80, 2048),  # to send or post
+    "medium": JpegLevel(85),
+    "high": JpegLevel(95),       # 8 bit, loss not visible
+    "lossless": None,            # 16-bit TIFF
+}
 
 
 def is_supported(path: Path) -> bool:
@@ -112,12 +127,15 @@ def read_date(path: str | Path) -> datetime | None:
 
 
 def save_tiff16(path: str | Path, img: np.ndarray) -> None:
-    """Write a 16-bit TIFF (RGB or greyscale), values already display-encoded."""
+    """Write a 16-bit TIFF (RGB or greyscale), values already display-encoded.
+
+    ZIP compression with a predictor is lossless: the same pixels in a smaller file.
+    """
     import tifffile
 
     arr = np.round(np.clip(img, 0.0, 1.0) * 65535.0).astype(np.uint16)
     photometric = "rgb" if arr.ndim == 3 else "minisblack"
-    tifffile.imwrite(str(path), arr, photometric=photometric)
+    tifffile.imwrite(str(path), arr, photometric=photometric, compression="zlib", predictor=True)
 
 
 def save_jpeg(path: str | Path, img: np.ndarray, quality: int = 92) -> None:
@@ -125,3 +143,21 @@ def save_jpeg(path: str | Path, img: np.ndarray, quality: int = 92) -> None:
 
     arr = np.round(np.clip(img, 0.0, 1.0) * 255.0).astype(np.uint8)
     Image.fromarray(arr).save(str(path), quality=quality, subsampling=0)
+
+
+def save_picture(out_dir: Path, stem: str, img: np.ndarray, quality: str) -> Path:
+    """Write a finished picture as <stem>_pos.tif or .jpg, depending on the quality level."""
+    level = QUALITY[quality]
+    if level is None:
+        path = out_dir / f"{stem}_pos.tif"
+        save_tiff16(path, img)
+        return path
+    path = out_dir / f"{stem}_pos.jpg"
+    h, w = img.shape[:2]
+    if level.max_side and max(h, w) > level.max_side:
+        import cv2
+
+        s = level.max_side / max(h, w)
+        img = cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
+    save_jpeg(path, img, level.quality)
+    return path
