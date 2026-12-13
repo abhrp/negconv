@@ -633,24 +633,6 @@ def test_orientation_model_offline_and_never_downloaded(hub):
         _used()
 
 
-def test_orientation_model_in_the_package_needs_no_download(hub, tmp_path, monkeypatch):
-    package = tmp_path / "package"
-    monkeypatch.setattr(orient, "BUNDLED_DIR", package)
-    package.mkdir()
-    (package / "model_v1.onnx").write_bytes(b"v1")
-    log = []
-    assert _used(log) == hub.tested and log == [] and not hub.tested.path.exists()
-    v2 = hub.publish("model_v2.onnx", b"v2", "2025-02-01")        # a newer one still replaces it
-    assert _used() == v2
-    hub.go_offline()
-    v2.path.unlink()                                              # nothing saved, no connection
-    assert _used() == hub.tested
-    (package / "model_v1.onnx").write_bytes(b"damaged")
-    with pytest.raises(orient.OrientationError, match="could not download"):
-        _used()
-    assert (package / "model_v1.onnx").read_bytes() == b"damaged"   # never writes into the package
-
-
 @pytest.mark.parametrize("content, sha", [(b"broken", None), (b"tampered", "0" * 64)])
 def test_bad_orientation_model_update_falls_back(hub, content, sha):
     v2 = hub.publish("model_v2.onnx", b"v2", "2025-02-01")
@@ -684,7 +666,7 @@ def test_cli_auto_rotate_flag_and_missing_install(tmp_path, monkeypatch, capsys)
     assert main([str(folder), "--preview", "--no-auto-rotate"]) == 0  # CLI flag wins
 
 
-@pytest.mark.skipif(not any((d / orient.TESTED.file).is_file() for d in (orient.BUNDLED_DIR, orient.MODEL_DIR)),
+@pytest.mark.skipif(not orient.TESTED.path.is_file(),
                     reason="orientation model not downloaded (run negconv --auto-rotate once)")
 @pytest.mark.parametrize("stock", [fs.COLOR_NEG, fs.BW_NEG])
 def test_real_orientation_model_on_converted_frames(tmp_path, monkeypatch, stock):

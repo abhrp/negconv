@@ -47,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="keep the film border instead of cropping to the picture")
     p.add_argument("--auto-rotate", action=argparse.BooleanOptionalAction, default=None,
                    help="turn pictures upright with a pretrained model "
-                        "(checks for a newer version and downloads it, 81 MB, when it changes)")
+                        "(downloads it on first use, 81 MB, and again when a newer version is published)")
     p.add_argument("--turn", nargs="+", action="extend", metavar="FRAME=DEGREES",
                    help="turn finished pictures clockwise from how they look now, e.g. --turn 5146=90 5156=270 "
                         "(after converting, takes seconds; kept in roll.json for later conversions)")

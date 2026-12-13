@@ -5,9 +5,8 @@ picture is not enough (decide_turns), and the pixels are turned in exact quarter
 turns, never resampled.
 
 Every run asks Hugging Face for the newest version of the model and downloads it
-if it changed. Without a connection the saved one is used, or the one that comes
-with the published package (a source checkout does not have it, see
-tools/build_package.py). Pictures are never sent anywhere.
+if it changed, so the first run downloads it (81 MB). Without a connection the
+saved one is used. Pictures are never sent anywhere.
 
 Model: DuarteBarbosa/deep-image-orientation-detection (EfficientNetV2-S, MIT licence).
 """
@@ -29,7 +28,6 @@ import numpy as np
 HUB = "https://huggingface.co"
 REPO = "DuarteBarbosa/deep-image-orientation-detection"
 MODEL_DIR = Path.home() / ".negconv" / "models"
-BUNDLED_DIR = Path(__file__).with_name("models")
 CURRENT = "orientation_model.json"   # in MODEL_DIR: the version that last worked
 CHECK_TIMEOUT = 5                    # seconds; a slow network should not hold up a conversion
 
@@ -107,9 +105,8 @@ def saved_version() -> ModelVersion:
 def fetch(version: ModelVersion, log: Callable[[str], None] = print) -> Path:
     """Local file of this version, downloaded if needed. Only a file with the right checksum is used."""
     path = version.path
-    for have in (BUNDLED_DIR / version.file, path):
-        if have.is_file() and _sha256(have) == version.sha256:
-            return have
+    if path.is_file() and _sha256(path) == version.sha256:
+        return path
     log(f"downloading the orientation model {version.file} to {path}")
     tmp = None
     try:

@@ -16,7 +16,7 @@ pytest -q                        # run tests (all simulated, no real scans neede
 negconv <folder> -f portra400    # convert a roll; outputs to <folder>/positives/
 negconv --list-films             # list film profiles
 python -m negconv ...            # same as the console script
-python tools/build_package.py    # wheel + sdist in dist/, with both models inside
+python tools/build_package.py    # wheel + sdist in dist/
 ```
 
 ## Layout
@@ -31,7 +31,7 @@ python tools/build_package.py    # wheel + sdist in dist/, with both models insi
 - `negconv/dust.py` + `models/dust.onnx` — `--dust`: U-Net (230k weights) marks dust in the linear scan, `repair` clones matching grain from nearby; `dust_check.jpg` shows before/after. Trained by `tools/train_dust.py` on simulated dust only; the same `features()` is used for training and inference, so changing it means retraining.
 - `negconv/turns.py` — `--turn`: turns finished files in place (relative to how they look), updates the log, contact sheet and `roll.json` `turns` (absolute, clockwise from the scan; the only file negconv writes next to the scans). `convert_roll` applies `Settings.turns` over the model's answer.
 - `negconv/naming.py` — finished pictures are `<film>_<DDMMYYYY>_<NN>.tiff/.jpg` (user's choice). Number and date come from the scan folder, not from the inputs, so one frame converted alone keeps its name. `match_frame` finds frames by scan or picture name. Inside the code, log, `roll.json` and contact sheet, frames are still identified by their scan (`FrameReport.file`); `FrameReport.files` lists what was written. `_refuse_other_roll` stops two rolls with equal names from overwriting each other.
-- `tools/build_package.py` — release build. The orientation model (81 MB) is not in git: the script adds `orient.TESTED` to a clean copy and builds there; `orient.fetch` uses it from `BUNDLED_DIR` if its checksum fits, else `~/.negconv/models`. Keep each archive under PyPI's 100 MB, and update `THIRD_PARTY_NOTICES.md` when bundled work changes. Version: `negconv/__init__.py`.
+- `tools/build_package.py` — release build from a clean copy of the repo, with checks on the content. The orientation model (81 MB) is deliberately in neither git nor the package (user's choice, to keep it small): `orient.fetch` downloads it on first use. `dust.onnx` (1 MB) is bundled because it is published nowhere else. Update `THIRD_PARTY_NOTICES.md` when bundled work changes. Version: `negconv/__init__.py`.
 - `negconv/cli.py` — argparse, `roll.json` handling.
 - `tests/filmsim.py` — film + scan simulator (characteristic curves, orange mask, push; `SLIDE` / `BW_SLIDE` + `expose_slide` for reversal film, `border_d` for a black slide border; `layout="strip"` with sprocket holes, or `layout="holder"` with a thin clear ring; `brightest_base > 1` clips the clear film).
 - `tests/test_pipeline.py` — tests that score output against the simulated originals.

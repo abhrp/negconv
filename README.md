@@ -14,12 +14,14 @@ Status: working prototype, tested on simulated negatives (see `tests/filmsim.py`
 
 ## Install
 
-Needs Python 3.10 or newer. The package (76 MB) has everything inside, including both models, so `--auto-rotate` and `--dust` work without
-downloading anything else:
+Needs Python 3.10 or newer:
 
 ```bash
 pip install negconv-0.1.0-py3-none-any.whl
 ```
+
+The first `--auto-rotate` downloads its model (81 MB) to `~/.negconv/models/`, so that run needs an internet connection; later
+runs work offline. The dust model is small and comes with negconv.
 
 From a source checkout, for development:
 
@@ -27,8 +29,7 @@ From a source checkout, for development:
 pip install -e ".[dev]"
 ```
 
-The checkout does not contain the orientation model; the first `--auto-rotate` downloads it (81 MB). To build the package, see
-[Building a release](#building-a-release).
+To build the package, see [Building a release](#building-a-release).
 
 ## Everyday use
 
@@ -163,7 +164,7 @@ from the scan (`"turns": {"_DSF5146": 270}`), and every later conversion uses it
 
 Every `--auto-rotate` run asks Hugging Face for the newest version of the model and downloads it (81 MB,
 checksum verified) to `~/.negconv/models/` if it changed. Offline, or if a new version does not work, the last
-one that worked is used, or the one that came with the package. `negconv_log.json` records which version turned your pictures; if results change
+one that worked is used. `negconv_log.json` records which version turned your pictures; if results change
 after an update, look there. Everything runs on your computer; your pictures are not uploaded, and negconv switches off the usage
 statistics that ONNX Runtime sends to Microsoft by default. Model:
 [deep-image-orientation-detection](https://huggingface.co/DuarteBarbosa/deep-image-orientation-detection) (MIT).
@@ -276,8 +277,7 @@ Run the tests with `pip install -e ".[dev]" && pytest -q`.
 python tools/build_package.py            # writes the wheel and source archive to dist/
 ```
 
-This fetches the tested orientation model, checks its checksum, builds from a clean copy of the repository and checks that
-everything is inside. The version number is in `negconv/__init__.py`. To publish on PyPI afterwards:
+This builds from a clean copy of the repository and checks that everything needed is inside, and the orientation model is not. The version number is in `negconv/__init__.py`. To publish on PyPI afterwards:
 `twine check dist/*`, then `twine upload dist/*`. PyPI never lets you replace a version, so try TestPyPI first
 (`twine upload -r testpypi dist/*`).
 
@@ -314,5 +314,5 @@ That is the main reason to write a C++ core.
 
 negconv is released under the MIT licence, see `LICENSE`.
 
-The orientation model (MIT, built on a BSD-licensed network) and the Inter typeface (SIL OFL) are the work of others; see
+The Inter typeface (SIL OFL) and the orientation model that `--auto-rotate` downloads (MIT) are the work of others; see
 `THIRD_PARTY_NOTICES.md`. The dust model was trained for negconv on public domain photos.
