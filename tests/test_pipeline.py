@@ -995,6 +995,54 @@ def test_pictures_converted_by_older_versions(tmp_path, capsys):
     assert "3 picture(s) from an earlier run are still there, e.g. frame01_pos.tif" in capsys.readouterr().out
 
 
+# ----------------------------------------------------------------------------- decoding ahead
+
+@pytest.mark.parametrize("n_scans, n_decoders", [(0, 4), (1, 4), (3, 4), (4, 4), (9, 4), (5, 1)])
+def test_scans_are_decoded_ahead_in_order_without_piling_up(monkeypatch, n_scans, n_decoders):
+    import threading
+    import time
+
+    monkeypatch.setattr(io, "decoders", lambda: n_decoders)
+    lock, started, taken, ahead = threading.Lock(), [], 0, []
+
+    def load(path):
+        with lock:
+            started.append(path)
+            ahead.append(len(started) - taken)
+        time.sleep(0.002 * (path % 3))                              # later scans may be ready first
+        return path * 10
+
+    got = []
+    for scan in io.load_ahead(load, range(n_scans)):
+        got.append(scan)
+        time.sleep(0.003)
+        with lock:
+            taken += 1
+    assert got == [10 * i for i in range(n_scans)] and sorted(started) == list(range(n_scans))
+    assert all(a <= n_decoders + 1 for a in ahead)                  # the one in use and those waiting
+
+
+def test_an_unreadable_scan_stops_the_conversion(monkeypatch):
+    def load(path):
+        if path == 2:
+            raise ValueError("broken scan")
+        return path
+
+    scans = io.load_ahead(load, range(5))
+    assert [next(scans), next(scans)] == [0, 1]
+    with pytest.raises(ValueError, match="broken scan"):
+        next(scans)
+
+
+def test_number_of_decoders_fits_the_computer(monkeypatch):
+    for gb, cores, n in ((8, 8, 1), (16, 8, 3), (64, 18, 4), (64, 2, 1), (4, 1, 1)):
+        monkeypatch.setattr(io.os, "cpu_count", lambda: cores)
+        monkeypatch.setattr(io.os, "sysconf", lambda name: gb * 1024**3 if "PHYS" in name else 1, raising=False)
+        assert io.decoders() == n, (gb, cores)
+    monkeypatch.delattr(io.os, "sysconf")                           # Windows
+    assert io.decoders() == 1
+
+
 # ----------------------------------------------------------------------------- progress on the command line
 
 class _Terminal:

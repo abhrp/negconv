@@ -292,8 +292,10 @@ This builds from a clean copy of the repository and checks that everything neede
 `twine check dist/*`, then `twine upload dist/*`. PyPI never lets you replace a version, so try TestPyPI first
 (`twine upload -r testpypi dist/*`).
 
-Speed: a 29 MP frame takes about 5 s and 2.8 GB of RAM in pure numpy (plus RAW decoding).
-That is the main reason to write a C++ core.
+Speed: a roll of 39 frames (26 MP, Fujifilm X-Trans) takes about 1½ minutes on an M5 Pro, with `--auto-rotate --dust` about
+15 s more. Most of that is LibRaw turning RAW files into images, so negconv decodes up to four scans at the same time while it converts
+another. It needs 6 GB of memory for B&W and 8 GB for colour; computers with less than 20 GB decode fewer scans at once.
+The need for memory is the main reason to write a C++ core.
 
 ## Known limits
 

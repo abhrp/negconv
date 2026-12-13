@@ -660,8 +660,9 @@ def convert_roll(
     frames: list[_FrameInfo] = []
     S = an.SAMPLE_STEP
     with progress("Pre-processing", len(paths)) as bar:
+        scans = io.load_ahead(lambda p: load(p, True), paths)
         for p in paths:
-            img = load(p, True)
+            img = next(scans)
             if positive:
                 base = an.BaseEstimate(np.ones(3, dtype=np.float32), 1.0, "highlights")
                 det = an.find_frame_positive(img)
@@ -800,6 +801,7 @@ def convert_roll(
 
     reports, shots, cleaned = [], [], []
     with progress("Converting", len(frames)) as bar:
+        scans = io.load_ahead(lambda p: load(p, preview), [f.path for f in frames])
         # ---- which way is up: judged on small cropped renders, so the whole roll can be compared first
         turns = [orient.Turn(by_hand[i], 1.0, "hand") if i in by_hand else None for i in range(len(frames))]
         if upright:
@@ -810,7 +812,7 @@ def convert_roll(
 
         # ---- pass 2: render
         for i, f in enumerate(frames):
-            img = load(f.path, preview)
+            img = next(scans)
             clean_it = cleaner is not None and i not in untouched
             removed = dust.clean(img, an.box_slice(img.shape, f.box), cleaner) if clean_it else None
             base, out, info = finish(i, img, settings.crop)

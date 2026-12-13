@@ -73,7 +73,7 @@ Each stage is a small, separately testable function on purpose: it maps 1:1 to a
 - Any change to conversion maths must be checked with `pytest -q`; tests score results numerically against simulated originals. Add/extend simulator cases in `filmsim.py` rather than needing real scans. Tests must not use the network or write to `~/.negconv`: use a fake (`_FakeUpright`); the real-model test is skipped unless the model is already in `~/.negconv/models`.
 - Keep each frame's decisions recorded in `negconv_log.json` (`FrameReport`) when adding new measured or decided values. Crop problems: look at `positives/frames_check.jpg` first (green = detected, orange = taken from the roll).
 - Profile numbers in `profiles.json` are hand-set starting points, not measurements.
-- Performance: ~5 s and 2.8 GB RAM per 29 MP frame in numpy. Watch memory when adding full-resolution intermediates.
+- Performance: LibRaw's demosaic (7 s per 26 MP X-Trans frame, one core) used to be 80 % of the time; `io.load_ahead` runs it on threads (rawpy releases the GIL), output is byte-identical. The conversion itself takes 1-2 s per frame on the main thread, peak memory 6 GB (B&W) to 8 GB (colour). Watch memory when adding full-resolution intermediates. Profile before optimising, and compare output files with `cmp`.
 
 ## Not supported yet
 

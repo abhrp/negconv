@@ -4,9 +4,14 @@ Everything inside the pipeline is float32, linear, HxWx3, with 1.0 = sensor clip
 """
 from __future__ import annotations
 
+import os
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
+from typing import Callable, Iterable, Iterator
 
 import numpy as np
 
@@ -99,6 +104,36 @@ def load_linear(
         return np.ascontiguousarray(img)
 
     raise ValueError(f"Unsupported file type: {path.name}")
+
+
+def decoders() -> int:
+    """How many scans to decode at the same time. Each needs a processor core and up to 1 GB of memory.
+
+    The conversion itself needs several GB, so small computers get fewer. More
+    than four is no faster: then the conversion can't keep up.
+    """
+    try:
+        memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, ValueError, OSError):    # Windows
+        memory = 8 * 1024**3
+    return max(1, min(4, (os.cpu_count() or 2) - 1, memory // (5 * 1024**3)))
+
+
+def load_ahead(load: Callable[[Path], np.ndarray], paths: Iterable[Path]) -> Iterator[np.ndarray]:
+    """load(path) for every path, in order, with the next scans decoded in the background.
+
+    Demosaicing takes far longer than everything else and LibRaw does it on one
+    core, but it lets other threads work meanwhile. Never more than decoders()
+    scans are being decoded or waiting, so memory use does not grow with the roll.
+    """
+    paths, n = iter(paths), decoders()
+    with ThreadPoolExecutor(n) as pool:
+        waiting = deque(pool.submit(load, p) for p in islice(paths, n))
+        while waiting:
+            scan = waiting.popleft().result()
+            waiting.extend(pool.submit(load, p) for p in islice(paths, 1))
+            yield scan
+            del scan
 
 
 def read_exposure(path: str | Path) -> float | None:
