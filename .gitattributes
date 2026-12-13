@@ -1,0 +1,3 @@
+# Never convert line endings in binary files (git can mistake them for text)
+*.onnx binary
+*.ttf binary
