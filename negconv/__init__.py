@@ -2,7 +2,7 @@
 
 import os
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 # ONNX Runtime sends usage data to Microsoft by default. Must be set before it is first imported.
 os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")

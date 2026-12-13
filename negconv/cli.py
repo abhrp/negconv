@@ -94,7 +94,11 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--contact-sheet", action=argparse.BooleanOptionalAction, default=None,
                    help="contact sheet of the finished pictures, a PDF for A5 paper (default: on)")
     g.add_argument("--title", metavar="TEXT", help="contact sheet heading (default: the scan folder's name)")
-    g.add_argument("--credit", metavar="TEXT", help="photographer or studio on the contact sheet")
+    g.add_argument("--credit", metavar="TEXT", help="photographer or studio, on the contact sheet and in the files")
+    g.add_argument("--camera", metavar="TEXT", help="camera the pictures were taken with, e.g. 'Canon A-1'; "
+                                                    "written into the files, like the next two")
+    g.add_argument("--lens", metavar="TEXT", help="lens, e.g. 'FD 50mm f/1.4'")
+    g.add_argument("--developer", metavar="TEXT", help="how the film was developed, e.g. 'D-76 1+1'")
 
     g = p.add_argument_group("scans")
     g.add_argument("--base-from", metavar="FILE", help="shot of blank developed film to read the base colour from")

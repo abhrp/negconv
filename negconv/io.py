@@ -15,6 +15,8 @@ from typing import Callable, Iterable, Iterator
 
 import numpy as np
 
+from .tags import Tags, add_tiff_exif, jpeg_options, tiff_options
+
 RAW_EXTS = {
     ".dng", ".arw", ".cr2", ".cr3", ".nef", ".nrw", ".raf", ".orf",
     ".rw2", ".pef", ".srw", ".3fr", ".iiq", ".erf", ".kdc", ".x3f",
@@ -61,6 +63,8 @@ def load_linear(
     RAW files are demosaiced by LibRaw (via rawpy) with:
       * no gamma, no auto-brightening  -> values stay proportional to light
       * camera-native colour space     -> no colour matrix before the inversion
+      * white = the sensor's limit     -> one scale for every scan. LibRaw would otherwise
+        stretch scans whose brightest spot is a little below it, each by another amount
       * fixed daylight white balance   -> identical for every frame of a roll
         (pass camera_wb=True to use the WB stored in the file instead)
     """
@@ -75,6 +79,7 @@ def load_linear(
                 output_color=rawpy.ColorSpace.raw,
                 gamma=(1, 1),
                 no_auto_bright=True,
+                adjust_maximum_thr=0.0,
                 output_bps=16,
                 use_camera_wb=camera_wb,
                 use_auto_wb=False,
@@ -176,7 +181,7 @@ def read_date(path: str | Path) -> datetime | None:
     return date if date and date.year > 1990 else None  # cameras without a set clock say 1970 or 1980
 
 
-def save_tiff16(path: str | Path, img: np.ndarray) -> None:
+def save_tiff16(path: str | Path, img: np.ndarray, tags: Tags | None = None) -> None:
     """Write a 16-bit TIFF (RGB or greyscale), values already display-encoded.
 
     ZIP compression with a predictor is lossless: the same pixels in a smaller file.
@@ -184,23 +189,27 @@ def save_tiff16(path: str | Path, img: np.ndarray) -> None:
     import tifffile
 
     arr = np.round(np.clip(img, 0.0, 1.0) * 65535.0).astype(np.uint16)
-    photometric = "rgb" if arr.ndim == 3 else "minisblack"
-    tifffile.imwrite(str(path), arr, photometric=photometric, compression="zlib", predictor=True)
+    grey, tags = arr.ndim == 2, tags or Tags()
+    tifffile.imwrite(str(path), arr, photometric="minisblack" if grey else "rgb", compression="zlib", predictor=True,
+                     **tiff_options(tags, grey))
+    add_tiff_exif(Path(path), tags)
 
 
-def save_jpeg(path: str | Path, img: np.ndarray, quality: int = 92) -> None:
+def save_jpeg(path: str | Path, img: np.ndarray, quality: int = 92, tags: Tags | dict | None = None) -> None:
+    """`tags` can also be Pillow's own options, to keep what a JPEG contained."""
     from PIL import Image
 
     arr = np.round(np.clip(img, 0.0, 1.0) * 255.0).astype(np.uint8)
-    Image.fromarray(arr).save(str(path), quality=quality, subsampling=0)
+    options = tags if isinstance(tags, dict) else jpeg_options(tags or Tags(), arr.ndim == 2)
+    Image.fromarray(arr).save(str(path), quality=quality, subsampling=0, **options)
 
 
-def save_picture(out_dir: Path, name: str, img: np.ndarray, quality: str) -> Path:
+def save_picture(out_dir: Path, name: str, img: np.ndarray, quality: str, tags: Tags | None = None) -> Path:
     """Write a finished picture as <name>.tiff or .jpg, depending on the quality level."""
     level = QUALITY[quality]
     if level is None:
         path = out_dir / f"{name}.tiff"
-        save_tiff16(path, img)
+        save_tiff16(path, img, tags)
         return path
     path = out_dir / f"{name}.jpg"
     h, w = img.shape[:2]
@@ -209,5 +218,5 @@ def save_picture(out_dir: Path, name: str, img: np.ndarray, quality: str) -> Pat
 
         s = level.max_side / max(h, w)
         img = cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
-    save_jpeg(path, img, level.quality)
+    save_jpeg(path, img, level.quality, tags)
     return path

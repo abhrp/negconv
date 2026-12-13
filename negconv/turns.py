@@ -16,6 +16,7 @@ from . import contact, io
 from .naming import match_frame
 from .orient import rotate
 from .pipeline import LOG_FILE, sheet_heading
+from .tags import Tags, jpeg_options, read_tiff_tags
 
 ROLL_FILE = "roll.json"
 
@@ -57,6 +58,15 @@ def _read(path: Path) -> np.ndarray:
         return np.asarray(im).astype(np.float32) / 255.0
 
 
+def _jpeg_data(path: Path) -> dict:
+    """EXIF and colour profile of a JPEG, as Pillow's options for saving it again."""
+    from PIL import Image
+
+    with Image.open(path) as im:
+        kept = {key: im.info[key] for key in ("exif", "icc_profile") if im.info.get(key)}
+        return {**jpeg_options(Tags(), im.mode == "L"), **kept}
+
+
 def turn_pictures(scans: list[Path], out_dir: Path, requests: list[str],
                   log: Callable[[str], None] = print) -> None:
     """Turn converted pictures clockwise from how they look now. Raises ValueError before changing anything."""
@@ -90,9 +100,11 @@ def turn_pictures(scans: list[Path], out_dir: Path, requests: list[str],
         for path in files(stem):
             picture = rotate(_read(path), degrees)
             if path.suffix != ".jpg":
-                _write(path, lambda p: io.save_tiff16(p, picture))
+                tags = read_tiff_tags(path)
+                _write(path, lambda p: io.save_tiff16(p, picture, tags))
             else:                                                           # second save: keep the loss invisible
-                _write(path, lambda p: io.save_jpeg(p, picture, quality=97))
+                data_kept = _jpeg_data(path)
+                _write(path, lambda p: io.save_jpeg(p, picture, quality=97, tags=data_kept))
         rep = reports[stem]
         rep["rotation"] = (rep.get("rotation", 0) + degrees) % 360          # from the scan, like the conversion's
         rep["rotation_source"], rep["rotation_confidence"] = "hand", None

@@ -25,6 +25,7 @@ from typing import Callable, Iterable
 
 import numpy as np
 
+from . import __version__
 from . import analysis as an
 from . import contact, dust
 from . import io
@@ -33,6 +34,7 @@ from . import tone
 from .naming import RollNumbers, match_frame
 from .progress import Progress
 from .profiles import DEFAULT_PRINT_RANGE, Rendering, find_profile, load_profiles, resolve
+from .tags import picture_tags, stops
 
 LOG10_2 = 0.30103  # one stop in log10 units
 SLIDE_MAX_RANGE = 3.0  # densest slide black reproduced (1000:1); beyond this is scan noise and flare
@@ -374,7 +376,10 @@ class Settings:
     quality: str = "lossless"        # finished files, see io.QUALITY
     contact_sheet: bool = True       # contact_sheet.pdf of the finished pictures (A5)
     title: str | None = None         # contact sheet heading (default: the scan folder's name)
-    credit: str | None = None        # contact sheet, top right: photographer or studio
+    credit: str | None = None        # photographer or studio: contact sheet, top right, and in the files
+    camera: str | None = None        # what the pictures were taken with, written into the files
+    lens: str | None = None
+    developer: str | None = None
 
 
 @dataclass
@@ -560,10 +565,14 @@ def _refuse_other_roll(earlier: dict[str, list[str]], paths: list[Path], names: 
                              "choose another folder with -o")
 
 
+def _roll_title(title: str | None, first_scan: Path) -> str:
+    return title or first_scan.resolve().parent.name.replace("_", " ")
+
+
 def sheet_heading(settings: dict, film: str, first_scan: Path, n: int) -> tuple[str, str, str]:
     """Contact sheet (title, details, credit) from the settings, the profile key and the first scan."""
     name = find_profile(load_profiles(settings.get("profiles_file")), film).name
-    return (settings.get("title") or first_scan.resolve().parent.name.replace("_", " "),
+    return (_roll_title(settings.get("title"), first_scan),
             _roll_details(name, settings.get("push", 0.0), n, io.read_date(first_scan)),
             settings.get("credit") or "")
 
@@ -591,12 +600,16 @@ def _hand_turns(turns: dict[str, int] | None, paths: list[Path], endings: list[s
     return {i: turns[name] % 360 for name, i in _find_frames(turns, paths, endings, "turn", log).items()}
 
 
+def _film_text(name: str) -> str:
+    name = name.removeprefix("Generic ")
+    return name[0].upper() + name[1:]
+
+
 def _roll_details(film: str, push: float, n: int, scanned) -> str:
     """The line under the contact sheet's title: film, push/pull, frames, scan date."""
-    film = film.removeprefix("Generic ")
-    parts = [film[0].upper() + film[1:]]
+    parts = [_film_text(film)]
     if push:
-        parts.append(f"{'pushed' if push > 0 else 'pulled'} {abs(push):g} stop{'' if abs(push) == 1 else 's'}")
+        parts.append(stops(push))
     parts.append(f"{n} frame{'' if n == 1 else 's'}")
     if scanned:
         parts.append(f"scanned {scanned.day} {scanned:%B %Y}")
@@ -841,11 +854,14 @@ def convert_roll(
             stem = f.path.stem
             if settings.contact_sheet:
                 shots.append(contact.Shot(stem, contact.thumbnail(out), roll.numbers[i]))
+            tags = picture_tags(_film_text(profile.name), settings.push, _roll_title(settings.title, f.path),
+                                roll.numbers[i], io.read_date(f.path), f"negconv {__version__}", settings.camera, settings.lens,
+                                settings.developer, settings.credit)
             written = []
             if not preview:
-                written.append(io.save_picture(out_dir, names[i], out, settings.quality).name)
+                written.append(io.save_picture(out_dir, names[i], out, settings.quality, tags).name)
             if preview or (jpeg and io.QUALITY[settings.quality] is None):
-                io.save_jpeg(out_dir / f"{names[i]}.jpg", out)
+                io.save_jpeg(out_dir / f"{names[i]}.jpg", out, tags=tags)
                 written.append(f"{names[i]}.jpg")
             rep = FrameReport(
                 file=f.path.name, number=roll.numbers[i], film=profile.key, film_class=profile.film_class,

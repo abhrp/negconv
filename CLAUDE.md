@@ -22,6 +22,7 @@ python tools/build_package.py    # wheel + sdist in dist/
 ## Layout
 
 - `negconv/io.py` — load RAW (rawpy/LibRaw) / TIFF as linear float32; save TIFF16 (ZIP + predictor, pixel-identical) / JPEG. `QUALITY` holds the `--quality` levels (low, medium, high JPEG; lossless TIFF, the default); they only affect how the finished picture is saved, never the conversion.
+- `negconv/tags.py` — what finished files say about themselves: ICC profile (built here, sRGB or grey) and EXIF (film, push, roll title, frame, scan date as `DateTimeDigitized`, camera/lens/developer/credit). Nothing from the scanning camera. tifffile cannot write an EXIF directory, so `add_tiff_exif` appends one. `--turn` carries the tags over.
 - `negconv/analysis.py` — film-base estimate, colour vs B&W classification, picture-area detection (`find_frame` / `detect_frame` for negatives, `find_frame_positive` for slides, both via `frame_from_border`), density conversion.
 - `negconv/pipeline.py` — the conversion stages, `Settings` (user options), `Tuning` (internal constants), two-pass `convert_roll`, roll-level `decide_base` / `reconcile_frames`, `frames_check.jpg` crop overview. Slides: `slide_levels` + `render_positive`.
 - `negconv/tone.py` — paper curve, auto exposure (midtone gamma), saturation, sharpen/soften, sRGB encode.
@@ -57,6 +58,7 @@ Each stage is a small, separately testable function on purpose: it maps 1:1 to a
 - **Push compensation stays light.** Density range is measured per negative, so push mainly affects exposure maths, flat-scene limits and sharpening. Heavier push correction was tested and made results worse.
 - **Settings priority:** film profile defaults < `roll.json` in scan folder < CLI flags.
 - Inversion runs in camera-native RGB, no colour matrix (calibration is roadmap step 1).
+- **All RAWs are decoded on one scale** (`adjust_maximum_thr=0.0` in `io.load_linear`). LibRaw's default stretches a scan whose brightest spot is at 75-100 % of the sensor's limit, by up to 0.4 stop and differently per frame, which breaks the EXIF exposure correction and makes unclipped film look clipped.
 - **Crops come from the clear film border, not from pixel density.** Scene shadows (pushed/under-exposed film) can be as thin as clear film, so classifying pixels as picture vs border produced half-frame crops on a real Tri-X roll. `detect_frame` walks out from the centre to the first run of rows/columns that are >= 97 % clear (near base density or clipped). `find_frame` tries "clear = near measured base" and "clear = near clip level" and keeps the reading that finds more sides (tie: larger box).
 - **Crops are reconciled across the roll** (`reconcile_frames`): the frame size per axis is the value most frames agree on (ties → larger); outliers keep their edge nearest the roll's and get the roll's size, or the roll's position if no edge is trustworthy. `FrameReport.box_source` records `detected` vs `roll`.
 - **A clipped film base is detected, not guessed** (`decide_base`): if the clear film clips in the scans, the base is set to the clip level (1.0) and the log says so. Using a bright picture patch as "base" would flatten all thinner areas to zero density.

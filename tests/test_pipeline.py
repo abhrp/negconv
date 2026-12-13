@@ -24,6 +24,7 @@ from negconv.cli import main  # noqa: E402
 from negconv.naming import RollNumbers, film_slug, match_frame  # noqa: E402
 from negconv.progress import ProgressBar  # noqa: E402
 from negconv.profiles import find_profile, load_profiles, resolve  # noqa: E402
+from negconv.tags import srgb_profile  # noqa: E402
 
 skimage_data = pytest.importorskip("skimage.data")
 PHOTOS = [skimage_data.coffee, skimage_data.chelsea, skimage_data.rocket]
@@ -1116,6 +1117,110 @@ def test_command_line_shows_steps_instead_of_file_names(tmp_path, monkeypatch, c
     assert not any(name in text for name in ("frame0", "kodak_gold", ".jpg", ".json", ".pdf"))
 
 
+# ----------------------------------------------------------------------------- RAW scale, colour profile, EXIF
+
+def _write_dng(path: Path, brightest: int, white: int = 16383) -> None:
+    """A small RAW file: an even 4000 with one brighter patch."""
+    raw = np.full((256, 384), 4000, np.uint16)
+    raw[100:140, 100:160] = brightest
+    matrix = [v for x in (1, 0, 0, 0, 1, 0, 0, 0, 1) for v in (x, 1)]
+    tifffile.imwrite(path, raw, photometric=32803, metadata=None, extratags=[
+        (33421, "H", 2, (2, 2), True), (33422, "B", 4, bytes([0, 1, 1, 2]), True),
+        (50706, "B", 4, bytes([1, 4, 0, 0]), True), (50707, "B", 4, bytes([1, 1, 0, 0]), True),
+        (50708, "s", 0, "Test Camera", True), (271, "s", 0, "Test", True), (272, "s", 0, "Camera", True),
+        (50714, "I", 1, 0, True), (50717, "I", 1, white, True), (50721, "2i", 9, matrix, True),
+        (50728, "2I", 3, (1, 1, 1, 1, 1, 1), True), (50778, "H", 1, 21, True)])
+
+
+@pytest.mark.parametrize("half", [True, False])
+def test_raw_scans_share_one_scale(tmp_path, half):
+    """The same light must give the same value, however bright the rest of the scan is."""
+    values = []
+    for brightest in (13000, 15000, 16383):
+        _write_dng(tmp_path / "scan.dng", brightest)
+        img = io.load_linear(tmp_path / "scan.dng", half_size=half)
+        values.append(img[10, 10])
+        if brightest == 13000:
+            assert img.max() < an.CLIP                             # nothing reached the sensor's limit
+    assert np.array_equal(values[0], values[1]) and np.array_equal(values[0], values[2])
+
+
+@pytest.mark.parametrize("grey", [False, True])
+def test_colour_profile_is_srgb(grey):
+    from io import BytesIO
+
+    from PIL import Image, ImageCms
+
+    profile = ImageCms.ImageCmsProfile(BytesIO(srgb_profile(grey)))
+    ramp = np.arange(256, dtype=np.uint8).reshape(16, 16)
+    picture = ramp if grey else np.stack([ramp, ramp.T, ramp[::-1]], axis=2)
+    shown = ImageCms.profileToProfile(Image.fromarray(picture), profile, ImageCms.createProfile("sRGB"), outputMode="RGB")
+    wanted = np.repeat(ramp[..., None], 3, axis=2) if grey else picture
+    assert np.abs(np.asarray(shown).astype(int) - wanted).max() <= 1
+
+
+def _file_tags(path: Path) -> tuple[dict, dict, bytes]:
+    """(main, exif, colour profile) of a finished file, read with a library that did not write it where possible."""
+    from PIL import Image
+
+    if path.suffix == ".tiff":
+        with tifffile.TiffFile(path) as tif:
+            tags = tif.pages[0].tags
+            exif = {tifffile.TIFF.EXIF_TAGS[k]: v for k, v in tags.valueof(34665).items()}
+            main = {t.code: t.value for t in tags if isinstance(t.value, str)}
+            return main, exif, tags.valueof(34675)
+    with Image.open(path) as im:
+        exif = im.getexif()
+        return {k: v for k, v in exif.items() if isinstance(v, str)}, dict(exif.get_ifd(34665)), im.info["icc_profile"]
+
+
+@pytest.mark.parametrize("stock, film, name", [(fs.COLOR_NEG, "gold200", "Kodak Gold 200"), (fs.BW_NEG, "hp5", "Ilford HP5 Plus")])
+def test_finished_files_describe_themselves(tmp_path, stock, film, name):
+    folder, out = tmp_path / "roll_7", tmp_path / "out"
+    _write_roll(folder, stock=stock)
+    (folder / "roll.json").write_text(json.dumps({"film": film, "camera": "Canon A-1", "developer": "D-76"}))
+    assert main([str(folder), "-o", str(out), "--jpeg", "--push", "2", "--credit", "Zoë", "--lens", "FD 50mm f/1.4"]) == 0
+
+    def check():
+        for ext in ("tiff", "jpg"):
+            tags, exif, icc = _file_tags(_picture(out, 2, ext))
+            assert tags[270] == f"{name}, pushed 2 stops, developed in D-76, frame 2"
+            assert tags[269] == "roll 7" and tags[272] == "Canon A-1" and tags[305].startswith("negconv ")
+            assert tags[315] in ("Zoë", "Zoë".encode().decode("latin-1"))   # stored as UTF-8; Pillow reads Latin-1
+            assert 271 not in tags and 306 not in tags              # nothing about the scanning camera or the clock
+            assert exif[36868] == "2027:01:31 12:00:00" and 36867 not in exif   # scanned then; taken: unknown
+            assert exif[42036] == "FD 50mm f/1.4" and exif[40961] == 1
+            assert icc == srgb_profile(grey=stock is fs.BW_NEG)
+
+    check()
+    before = tifffile.imread(_picture(out, 2))
+    assert main([str(folder), "-o", str(out), "--turn", "02=90"]) == 0
+    check()
+    assert np.array_equal(tifffile.imread(_picture(out, 2)), np.rot90(before, -1))
+
+
+def test_turning_keeps_what_other_apps_wrote(tmp_path):
+    """Files from older versions have no tags, and edited files can have another colour profile."""
+    from PIL import Image
+
+    folder, out = tmp_path / "roll", tmp_path / "roll" / "positives"
+    _write_roll(folder)
+    assert main([str(folder), "--jpeg"]) == 0
+    old, edited, jpeg = _picture(out, 1), _picture(out, 2), _picture(out, 3, "jpg")
+    tifffile.imwrite(old, tifffile.imread(old), photometric="rgb")
+    tifffile.imwrite(edited, tifffile.imread(edited), photometric="rgb", iccprofile=b"other profile", metadata=None)
+    with Image.open(jpeg) as im:
+        exif, picture = im.getexif(), im.copy()
+    exif[33432] = "Copyright note"
+    picture.save(jpeg, exif=exif, icc_profile=b"other profile")
+    assert main([str(folder), "--turn", "01=90", "02=90", "03=90"]) == 0
+    tags, _, icc = _file_tags(old)
+    assert 270 not in tags and icc == srgb_profile()
+    assert _file_tags(edited)[2] == b"other profile"
+    tags, _, icc = _file_tags(jpeg)
+    assert tags[33432] == "Copyright note" and icc == b"other profile"
+
+
 # ----------------------------------------------------------------------------- CLI
 
 def test_cli_version_and_help(capsys):
@@ -1163,7 +1268,7 @@ def test_quality_levels_go_from_small_to_lossless(tmp_path, monkeypatch, stock, 
     _write_roll(folder, stock=stock)
     (folder / "roll.json").write_text(json.dumps({"film": film, "quality": "medium"}))
     exact, real = [], io.save_picture
-    monkeypatch.setattr(io, "save_picture", lambda d, stem, img, q: exact.append(img) or real(d, stem, img, q))
+    monkeypatch.setattr(io, "save_picture", lambda d, stem, img, *a: exact.append(img) or real(d, stem, img, *a))
 
     sizes, errors = [], []
     for level, flags in (("low", ["-q", "low"]), ("medium", []), ("high", ["--quality", "high", "--jpeg"]),

@@ -17,7 +17,7 @@ Status: working prototype, tested on simulated negatives (see `tests/filmsim.py`
 Needs Python 3.10 or newer:
 
 ```bash
-pip install negconv-0.2.0-py3-none-any.whl
+pip install negconv-0.3.0-py3-none-any.whl
 ```
 
 The first `--auto-rotate` downloads its model (81 MB) to `~/.negconv/models/`, so that run needs an internet connection; later
@@ -61,7 +61,8 @@ Command-line flags override `roll.json`, which overrides the film profile's defa
 | `--turn` | `FRAME=DEGREES` ... | Turn finished pictures by hand, e.g. `--turn 5146=90` (see below). |
 | `-q / --quality` | `low` `medium` `high` `lossless` | Size and quality of the finished files (see below). Default `lossless`. |
 | `--jpeg` | | Also write JPEGs next to the lossless TIFFs. |
-| `--title`, `--credit` | text | Contact sheet heading (default: the folder's name) and your name or studio. |
+| `--title`, `--credit` | text | Roll title (default: the folder's name) and your name or studio, for the contact sheet and in the files. |
+| `--camera`, `--lens`, `--developer` | text | Written into the finished files (see below). |
 | `--no-contact-sheet` | | Skip the contact sheet. |
 | `--preview` | | Half size, JPEG only: quick look at a whole roll. Ignores `--quality`. |
 | `-o / --out` | a folder | Where to write results (created if missing). Default `<folder>/positives/`. |
@@ -85,6 +86,17 @@ in the roll**: `kodak_portra_800_01012027_01.tiff`.
   remove scans, the numbers after them move: convert the whole roll again.
 - Two rolls of the same film scanned on the same day get the same names. negconv refuses to overwrite one with the other;
   give each roll its own output folder.
+
+Every picture also carries, in EXIF, what photo apps show and search: film and push, frame number, roll title, scan date
+(as "digitized"), and, if you give them, camera, lens, developer and credit:
+
+```json
+{ "film": "hp5", "push": 2, "camera": "Canon A-1", "lens": "FD 50mm f/1.4", "developer": "D-76 1+1", "credit": "Your Name" }
+```
+
+Nothing about the scanning camera is copied, and no place or serial number. The roll title is the folder's name unless you give
+`--title`; keep that in mind before you post a picture. The colour profile (sRGB, or grey with the same tone curve) is
+embedded too, so apps show the pictures the way they were made. `--turn` keeps all of this.
 
 More files are written there:
 
