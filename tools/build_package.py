@@ -3,7 +3,8 @@
 Builds a wheel and a source archive in dist/ from a clean copy of the repository, so
 stray files never end up in a release, and checks what is inside. The orientation
 model (81 MB) stays out: negconv downloads it on first use. The dust model is
-part of the package, since it is small and published nowhere else.
+part of the package, since it is small and published nowhere else. Builds of other
+versions are removed from dist/.
 Needs `pip install -e ".[dev]"`. Nothing is uploaded.
 """
 from __future__ import annotations
@@ -64,8 +65,12 @@ def main() -> None:
         subprocess.run([sys.executable, "-m", "build", "--outdir", str(ROOT / "dist"), tmp],
                        check=True, stdout=subprocess.DEVNULL)
     print(f"negconv {VERSION}:")
-    for name in (f"negconv-{VERSION}-py3-none-any.whl", f"negconv-{VERSION}.tar.gz"):
-        check(ROOT / "dist" / name)
+    built = {ROOT / "dist" / f"negconv-{VERSION}-py3-none-any.whl", ROOT / "dist" / f"negconv-{VERSION}.tar.gz"}
+    for path in sorted(built):
+        check(path)
+    for old in {*(ROOT / "dist").glob("negconv-*.whl"), *(ROOT / "dist").glob("negconv-*.tar.gz")} - built:
+        old.unlink()        # or "twine upload dist/*" would publish it too
+        print(f"  removed the earlier build {old.name}")
 
 
 if __name__ == "__main__":

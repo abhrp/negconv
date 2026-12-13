@@ -1118,6 +1118,28 @@ def test_command_line_shows_steps_instead_of_file_names(tmp_path, monkeypatch, c
 
 # ----------------------------------------------------------------------------- CLI
 
+def test_cli_version_and_help(capsys):
+    from dataclasses import fields
+
+    import negconv
+
+    for flag in ("--version", "-V"):
+        with pytest.raises(SystemExit) as stop:
+            main([flag])
+        assert stop.value.code == 0 and capsys.readouterr().out == f"negconv {negconv.__version__}\n"
+    for flag in ("--help", "-h"):
+        with pytest.raises(SystemExit) as stop:
+            main([flag])
+        text = capsys.readouterr().out
+        assert stop.value.code == 0 and "examples:" in text
+    for setting in {f.name for f in fields(pl.Settings)} - {"turns", "profiles_file", "crop"}:
+        assert "--" + setting.replace("_", "-") in text, setting    # every setting is explained
+    assert main([]) == 2
+    assert "--help" in capsys.readouterr().out
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    assert f"negconv-{negconv.__version__}-py3-none-any.whl" in readme
+
+
 def test_cli_reads_roll_json_and_writes_outputs(tmp_path):
     folder = tmp_path / "roll"
     _write_roll(folder)

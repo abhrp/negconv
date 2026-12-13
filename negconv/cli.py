@@ -28,53 +28,85 @@ def _contrast(value: str):
         return value
 
 
+EXAMPLES = """\
+examples:
+  negconv ~/scans/roll-042 -f portra400
+  negconv ~/scans/roll-042 -f hp5 --push 2 --contrast high --auto-rotate --dust
+  negconv ~/scans/roll-042 -f velvia50 --quality high -o ~/Pictures/roll-042
+  negconv ~/scans/roll-042 --preview               a quick look first
+  negconv ~/scans/roll-042 --turn 5146=90          fix the rotation of a finished picture
+
+Settings for a roll can also be kept in a roll.json next to the scans, e.g.
+  { "film": "hp5", "push": 2, "contrast": "high", "auto_rotate": true }
+Options on the command line win over it.
+"""
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="negconv",
-        description="Convert camera scans of film negatives into finished positives.",
+        usage="negconv SCANS [SCANS ...] [options]",
+        description="Convert camera scans of film negatives and slides into finished pictures, one roll at a time.",
+        epilog=EXAMPLES,
+        formatter_class=lambda prog: argparse.RawDescriptionHelpFormatter(prog, max_help_position=30),
+        add_help=False,
     )
-    p.add_argument("inputs", nargs="*", help="scan files and/or folders (one roll per run)")
-    p.add_argument("-o", "--out", help="output folder (default: <first input folder>/positives)")
-    p.add_argument("-f", "--film", help="film profile, e.g. portra400, hp5, velvia50 (slides: -f e6 for generic; default: auto colour/B&W negative)")
-    p.add_argument("-p", "--push", type=float, help="stops pushed (+) or pulled (-), e.g. 1 or -1")
-    p.add_argument("-c", "--contrast", type=_contrast, help="low | normal | high | a number (paper k)")
-    p.add_argument("-s", "--sharpness", choices=["soft", "normal", "sharp"])
-    p.add_argument("--saturation", type=float, help="multiplier, 1.0 = profile default")
-    p.add_argument("--exposure", type=float, help="EV brighter (+) or darker (-) than auto")
-    p.add_argument("--warmth", type=float, help="-1 (cooler) .. +1 (warmer)")
-    p.add_argument("--balance", choices=["auto", "roll", "frame"],
-                   help="colour balance from the whole roll or each frame (auto: roll if >= 3 frames)")
-    p.add_argument("--no-crop", dest="crop", action="store_false", default=None,
-                   help="keep the film border instead of cropping to the picture")
-    p.add_argument("--auto-rotate", action=argparse.BooleanOptionalAction, default=None,
-                   help="turn pictures upright with a pretrained model "
-                        "(downloads it on first use, 81 MB, and again when a newer version is published)")
-    p.add_argument("--turn", nargs="+", action="extend", metavar="FRAME=DEGREES",
-                   help="turn finished pictures clockwise from how they look now, e.g. --turn 5146=90 5156=270 "
-                        "(after converting, takes seconds; kept in roll.json for later conversions)")
-    p.add_argument("--dust", action=argparse.BooleanOptionalAction, default=None,
+    p.add_argument("inputs", nargs="*", metavar="SCANS", help="folder with the scans of one roll (RAW or TIFF), or single files")
+
+    g = p.add_argument_group("film")
+    g.add_argument("-f", "--film", help="film profile, e.g. portra400, hp5, velvia50; e6 for any slide film "
+                                        "(default: colour or B&W negative, detected)")
+    g.add_argument("-p", "--push", type=float, metavar="STOPS", help="pushed (2) or pulled (-1) by this many stops (default: 0)")
+    g.add_argument("--list-films", action="store_true", help="list all film profiles and exit")
+
+    g = p.add_argument_group("look")
+    g.add_argument("-c", "--contrast", type=_contrast, help="low, normal, high or a number (default: normal)")
+    g.add_argument("-s", "--sharpness", choices=["soft", "normal", "sharp"], metavar="LEVEL",
+                   help="soft, normal or sharp (default: normal)")
+    g.add_argument("--exposure", type=float, metavar="EV", help="brighter (0.5) or darker (-0.5) than automatic (default: 0)")
+    g.add_argument("--saturation", type=float, metavar="FACTOR", help="more (1.2) or less (0.8) colour than the film profile (default: 1)")
+    g.add_argument("--warmth", type=float, metavar="AMOUNT", help="-1 (cooler) to 1 (warmer) (default: 0)")
+    g.add_argument("--frame-auto", type=float, metavar="AMOUNT",
+                   help="0 = expose every frame like the roll's average, 1 = each on its own (default: 0.5)")
+    g.add_argument("--balance", choices=["auto", "roll", "frame"], metavar="FROM",
+                   help="colour balance from the whole roll or each frame: auto, roll or frame "
+                        "(default: auto = roll, if it has 3 frames or more)")
+
+    g = p.add_argument_group("rotation, dust and crop")
+    g.add_argument("--auto-rotate", action=argparse.BooleanOptionalAction, default=None,
+                   help="turn pictures upright with a pretrained model (downloads it on first use, 81 MB, "
+                        "and again when a newer version is published)")
+    g.add_argument("--turn", nargs="+", action="extend", metavar="FRAME=DEGREES",
+                   help="turn finished pictures clockwise from how they look now, e.g. 5146=90 _28=270; "
+                        "nothing is converted again, and later conversions keep it")
+    g.add_argument("--dust", action=argparse.BooleanOptionalAction, default=None,
                    help="remove dust and hairs; look at dust_check.jpg afterwards")
-    p.add_argument("--keep-dust", nargs="+", metavar="FRAME",
-                   help="frames that --dust leaves alone, e.g. --keep-dust 5130 5153")
-    p.add_argument("--base-from", help="shot of blank developed film to read the base colour from")
-    p.add_argument("--camera-wb", action="store_true", default=None,
-                   help="use the white balance stored in the RAW instead of fixed daylight")
-    p.add_argument("--tiff-gamma", choices=["linear", "srgb"], help="how TIFF inputs are encoded")
-    p.add_argument("--frame-auto", type=float,
-                   help="0 = print every frame like the roll average, 1 = auto-expose each frame "
-                        "on its own (default 0.5)")
-    p.add_argument("-q", "--quality", choices=list(QUALITY),
-                   help="finished files: low = small JPEG (long side 2048 pixels); medium, high = full-size JPEG; "
-                        "lossless = 16-bit TIFF (default)")
-    p.add_argument("--profiles", help="extra profiles JSON to merge in")
-    p.add_argument("--contact-sheet", action=argparse.BooleanOptionalAction, default=None,
+    g.add_argument("--keep-dust", nargs="+", metavar="FRAME", help="frames that --dust leaves alone, e.g. 5130 _35")
+    g.add_argument("--no-crop", dest="crop", action="store_false", default=None, help="keep the film border")
+
+    g = p.add_argument_group("output")
+    g.add_argument("-o", "--out", metavar="FOLDER", help="where the pictures go (default: 'positives' in the scan folder)")
+    g.add_argument("-q", "--quality", choices=list(QUALITY), metavar="LEVEL",
+                   help="low = small JPEG (long side 2048 pixels), medium or high = full-size JPEG, "
+                        "lossless = 16-bit TIFF (default: lossless)")
+    g.add_argument("--jpeg", action="store_true", help="also write JPEGs next to the lossless TIFFs")
+    g.add_argument("--preview", action="store_true", help="half size, JPEG only: fast (ignores --quality)")
+    g.add_argument("--contact-sheet", action=argparse.BooleanOptionalAction, default=None,
                    help="contact sheet of the finished pictures, a PDF for A5 paper (default: on)")
-    p.add_argument("--title", help="contact sheet heading (default: the scan folder's name)")
-    p.add_argument("--credit", help="contact sheet, top right: photographer or studio")
-    p.add_argument("--preview", action="store_true", help="half size, JPEG only (fast; ignores --quality)")
-    p.add_argument("--jpeg", action="store_true", help="also write JPEGs next to the lossless TIFFs")
-    p.add_argument("--list-films", action="store_true", help="list film profiles and exit")
-    p.add_argument("--version", action="version", version=f"negconv {__version__}")
+    g.add_argument("--title", metavar="TEXT", help="contact sheet heading (default: the scan folder's name)")
+    g.add_argument("--credit", metavar="TEXT", help="photographer or studio on the contact sheet")
+
+    g = p.add_argument_group("scans")
+    g.add_argument("--base-from", metavar="FILE", help="shot of blank developed film to read the base colour from")
+    g.add_argument("--camera-wb", action="store_true", default=None,
+                   help="use the white balance stored in the RAW instead of fixed daylight")
+    g.add_argument("--tiff-gamma", choices=["linear", "srgb"], metavar="KIND",
+                   help="how TIFF scans are encoded: linear or srgb (default: linear)")
+    g.add_argument("--profiles", metavar="FILE", help="JSON file with more film profiles")
+
+    g = p.add_argument_group("about")
+    g.add_argument("-h", "--help", action="help", help="show this help and exit")
+    g.add_argument("-V", "--version", action="version", version=f"negconv {__version__}", help="show the version and exit")
     return p
 
 
@@ -107,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not args.inputs:
         build_parser().print_usage()
+        print("negconv --help shows all options and some examples.")
         return 2
 
     files, roll = collect_inputs(args.inputs)
