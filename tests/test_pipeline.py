@@ -830,7 +830,7 @@ def test_contact_sheet_pictures_are_always_landscape():
     assert contact.thumbnail(img[:300])[:20].min() > 200                           # landscape: left alone
 
 
-def test_contact_sheet_is_an_a3_pdf(tmp_path):
+def test_contact_sheet_is_an_a5_pdf(tmp_path):
     import re
 
     rng = np.random.default_rng(0)
@@ -840,7 +840,7 @@ def test_contact_sheet_is_an_a3_pdf(tmp_path):
         contact.write_contact_sheet(shots[:n], tmp_path / "sheet.pdf", "Köln – Straßenfest " * 9, "Film", "Café Studio")
         boxes = re.findall(rb"/MediaBox \[ ?0 0 ([\d.]+) ([\d.]+)", (tmp_path / "sheet.pdf").read_bytes())
         assert len(boxes) == n_pages
-        assert all(abs(float(w) / 72 * 25.4 - 297) < 0.5 and abs(float(h) / 72 * 25.4 - 420) < 0.5 for w, h in boxes)
+        assert all(abs(float(w) / 72 * 25.4 - 148) < 0.5 and abs(float(h) / 72 * 25.4 - 210) < 0.5 for w, h in boxes)
     frame_h, pages = contact.layout([LAND] * 4)
     page = np.asarray(contact._draw_page(shots, pages[0], frame_h, "Köln – Straßenfest " * 9, "Film", "Café Studio", 1, 1))
     assert page[:, : contact.MARGIN - 2].min() == 255 and page[:, -contact.MARGIN + 2:].min() == 255  # long title fits

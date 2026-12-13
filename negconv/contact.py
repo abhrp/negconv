@@ -1,6 +1,6 @@
 """Contact sheet of a converted roll: the whole roll at a glance, ready to print or send.
 
-A PDF for A3 photo paper (upright page, 300 dpi). Like strips of film on a light
+A PDF for A5 photo paper (upright page, 600 dpi: the frames are only 2 cm wide). Like strips of film on a light
 table: frames in the order of the roll, six to a row, all the same size and all
 landscape. Portrait shots lie on their side. Long rolls continue on further pages.
 """
@@ -14,14 +14,14 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 SHEET_FILE = "contact_sheet.pdf"
-DPI = 300
-PAGE_W, PAGE_H = 3508, 4961      # A3
-MARGIN = 180                     # 15 mm, more than printers leave unprinted
+DPI = 600
+PAGE_W, PAGE_H = 3496, 4961      # A5
+MARGIN = 180                     # 7.6 mm, more than printers leave unprinted
 HEADER_H = 330                   # title, details, rule and the space below it
 FOOTER_H = 80                    # page number, only when there are several pages
 GUTTER = 48                      # between columns
-CAPTION_H = 60
-ROW_GAP = 42
+CAPTION_H = 64
+ROW_GAP = 36
 COLUMNS = 6
 COLUMN_W = (PAGE_W - 2 * MARGIN - (COLUMNS - 1) * GUTTER) // COLUMNS
 MAX_TRIM = 1.1                   # trim a picture to the common frame if its shape is within 10 % of it
@@ -109,7 +109,7 @@ def _draw_page(shots: list[Shot], placed: list[tuple[int, int, int]], frame_h: i
     draw = ImageDraw.Draw(sheet)
     right = PAGE_W - MARGIN
 
-    big, small = _font(104, 600), _font(44)
+    big, small = _font(104, 600), _font(50)
     credit = _fit(credit, small, (right - MARGIN) * 0.4)
     room = right - MARGIN - (small.getlength(credit) + 80 if credit else 0)
     draw.text((MARGIN, MARGIN + 95), _fit(title, big, room), INK, big, anchor="ls")
@@ -117,14 +117,14 @@ def _draw_page(shots: list[Shot], placed: list[tuple[int, int, int]], frame_h: i
     draw.text((MARGIN, MARGIN + 180), _fit(details, small, right - MARGIN), GREY, small, anchor="ls")
     draw.rectangle((MARGIN, MARGIN + 235, right, MARGIN + 238), INK)
 
-    number, name = _font(35, 600), _font(35)
+    number, name = _font(42, 600), _font(42)  # 5 pt, about the smallest that reads well
     for i, x, y in placed:
         picture = _uniform(shots[i].picture, COLUMN_W, frame_h)
         h, w = picture.shape[:2]
         left, top = x + (COLUMN_W - w) // 2, y + (frame_h - h) // 2
         sheet.paste(Image.fromarray(picture).convert("RGB"), (left, top))
-        draw.rectangle((left - 1, top - 1, left + w, top + h), outline=LINE)  # keeps white skies off the white paper
-        n, base = str(i + 1), y + frame_h + 46
+        draw.rectangle((left - 2, top - 2, left + w + 1, top + h + 1), outline=LINE, width=2)  # keeps white skies off the white paper
+        n, base = str(i + 1), y + frame_h + 50
         name_x = x + number.getlength(n) + 18
         draw.text((x, base), n, INK, number, anchor="ls")
         draw.text((name_x, base), _fit(shots[i].name, name, x + COLUMN_W - name_x), GREY, name, anchor="ls")

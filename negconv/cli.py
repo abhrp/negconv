@@ -64,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "on its own (default 0.5)")
     p.add_argument("--profiles", help="extra profiles JSON to merge in")
     p.add_argument("--contact-sheet", action=argparse.BooleanOptionalAction, default=None,
-                   help="contact sheet of the finished pictures, a PDF for A3 paper (default: on)")
+                   help="contact sheet of the finished pictures, a PDF for A5 paper (default: on)")
     p.add_argument("--title", help="contact sheet heading (default: the scan folder's name)")
     p.add_argument("--credit", help="contact sheet, top right: photographer or studio")
     p.add_argument("--preview", action="store_true", help="half size, JPEG only (fast)")

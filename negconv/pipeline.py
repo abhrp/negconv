@@ -367,7 +367,7 @@ class Settings:
     tiff_gamma: str = "linear"
     base_from: str | None = None     # shot of blank film for the base colour
     profiles_file: str | None = None
-    contact_sheet: bool = True       # contact_sheet.pdf of the finished pictures (A3)
+    contact_sheet: bool = True       # contact_sheet.pdf of the finished pictures (A5)
     title: str | None = None         # contact sheet heading (default: the scan folder's name)
     credit: str | None = None        # contact sheet, top right: photographer or studio
 
