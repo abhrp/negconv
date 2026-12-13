@@ -1,4 +1,7 @@
-"""Build the publishable package: python tools/build_package.py
+"""Build the publishable package: python tools/build_package.py [--bump major|minor]
+
+First sets the version number from what changed since the last one (see
+next_version.py). --bump overrules that.
 
 Builds a wheel and a source archive in dist/ from a clean copy of the repository, so
 stray files never end up in a release, and checks what is inside. The orientation
@@ -9,7 +12,7 @@ Needs `pip install -e ".[dev]"`. Nothing is uploaded.
 """
 from __future__ import annotations
 
-import re
+import argparse
 import shutil
 import subprocess
 import sys
@@ -18,8 +21,9 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+import next_version
+
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = re.search(r'^__version__ = "(.+)"', (ROOT / "negconv" / "__init__.py").read_text(), re.M)[1]
 MAX_MB = 5          # more means that something large slipped in
 REQUIRED = ["negconv/models/dust.onnx", "negconv/profiles.json", "negconv/fonts/Inter.ttf", "negconv/fonts/Inter-OFL.txt"]
 
@@ -60,17 +64,23 @@ def check(path: Path) -> None:
 
 
 def main() -> None:
+    p = argparse.ArgumentParser(description="Set the version number and build the package in dist/.")
+    p.add_argument("--bump", choices=["major", "minor"], help="next version, instead of judging by the changes")
+    version, why = next_version.decide(ROOT, p.parse_args().bump)
+    print(f"negconv {version}\n  " + "\n  ".join(why))
+    next_version.write(ROOT, version)
     with tempfile.TemporaryDirectory() as tmp:
         copy_repository(Path(tmp))
         subprocess.run([sys.executable, "-m", "build", "--outdir", str(ROOT / "dist"), tmp],
                        check=True, stdout=subprocess.DEVNULL)
-    print(f"negconv {VERSION}:")
-    built = {ROOT / "dist" / f"negconv-{VERSION}-py3-none-any.whl", ROOT / "dist" / f"negconv-{VERSION}.tar.gz"}
+    built = {ROOT / "dist" / f"negconv-{version}-py3-none-any.whl", ROOT / "dist" / f"negconv-{version}.tar.gz"}
     for path in sorted(built):
         check(path)
     for old in {*(ROOT / "dist").glob("negconv-*.whl"), *(ROOT / "dist").glob("negconv-*.tar.gz")} - built:
         old.unlink()        # or "twine upload dist/*" would publish it too
         print(f"  removed the earlier build {old.name}")
+    if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *next_version.PACKAGED], cwd=ROOT).returncode:
+        print(f"  commit the changes, with {next_version.VERSION_FILE} and README.md, before publishing this version")
 
 
 if __name__ == "__main__":

@@ -290,8 +290,21 @@ Run the tests with `pip install -e ".[dev]" && pytest -q`.
 python tools/build_package.py            # writes the wheel and source archive to dist/
 ```
 
-This builds from a clean copy of the repository and checks that everything needed is inside, and the orientation model is not. The version number is in `negconv/__init__.py`. To publish on PyPI afterwards:
-`twine check dist/*`, then `twine upload dist/*`. PyPI never lets you replace a version, so try TestPyPI first
+This builds from a clean copy of the repository and checks that everything needed is inside, and the orientation model is not.
+
+It also sets the version number, by comparing the code with the last version in git:
+
+| Since the last version | Version |
+|---|---|
+| nothing in the package changed (only docs, tests or tools) | stays |
+| something people rely on is gone or has another default: a command-line option or one of its values, a setting, a film profile; or a commit message says `BREAKING CHANGE` | next major, `1.2.0` → `2.0.0` |
+| anything else | next minor, `1.2.0` → `1.3.0` |
+
+It can't see every breaking change, such as different file names or different looking pictures. Write `BREAKING CHANGE` in the commit
+message for those, or decide yourself with `--bump major` or `--bump minor`. Building twice does not count twice. The new number is
+written to `negconv/__init__.py` and this README; commit both before publishing.
+
+To publish on PyPI: `twine check dist/*`, then `twine upload dist/*`. PyPI never lets you replace a version, so try TestPyPI first
 (`twine upload -r testpypi dist/*`).
 
 Speed: a roll of 39 frames (26 MP, Fujifilm X-Trans) takes about 1½ minutes on an M5 Pro, with `--auto-rotate --dust` about
