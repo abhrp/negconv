@@ -293,9 +293,26 @@ negconv/
 tests/
   filmsim.py     film + camera-scan simulator (characteristic curves, orange mask, push, sprocket holes)
   test_pipeline.py
+tools/
+  score.py       colour error against a simulated ColorChecker
+  stopwatch.py   time per conversion stage, and a check that pixels stay the same
 ```
 
 Run the tests with `pip install -e ".[dev]" && pytest -q`.
+
+### Working on the conversion
+
+Two tools show whether a change helps:
+
+```bash
+python tools/score.py                                        # colour error of a simulated ColorChecker
+python tools/score.py --crosstalk --patches                  # with more realistic dyes, patch by patch
+python tools/stopwatch.py scan.RAF --save /tmp/before.npy    # time per stage; keeps the result
+python tools/stopwatch.py scan.RAF --compare /tmp/before.npy # after your change: faster, and the same pixels?
+```
+
+A change for quality should lower the score *and* look better on real scans. A change for speed
+should leave the pixels the same.
 
 ### Building a release
 
