@@ -17,7 +17,7 @@ Status: working prototype, tested on simulated negatives (see `tests/filmsim.py`
 Needs Python 3.10 or newer:
 
 ```bash
-pip install negconv-0.3.1-py3-none-any.whl
+pip install negconv-0.3.2-py3-none-any.whl
 ```
 
 The first `--auto-rotate` downloads its model (81 MB) to `~/.negconv/models/`, so that run needs an internet connection; later
@@ -31,7 +31,8 @@ pip install -e ".[dev]"
 
 To build the package, see [Building a release](#building-a-release).
 
-`negconv --version` shows which version you have, `negconv --help` all options with examples.
+`negconv --version` shows which version you have, `negconv --help` all options with examples, in colour
+if the terminal can show it (set `NO_COLOR=1` to switch that off).
 
 ## Everyday use
 

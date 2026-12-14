@@ -1245,6 +1245,31 @@ def test_cli_version_and_help(capsys):
     assert f"negconv-{negconv.__version__}-py3-none-any.whl" in readme
 
 
+@pytest.mark.parametrize("columns", ["60", "110", "200"])
+def test_help_is_coloured_in_a_terminal_only(monkeypatch, capsys, columns):
+    import re
+
+    def shown(flag="--help", terminal=True, **env):
+        for name in ("NO_COLOR", "FORCE_COLOR"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in {"TERM": "xterm", "WT_SESSION": "1", "COLUMNS": columns, **env}.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
+        with pytest.raises(SystemExit):
+            main([flag])
+        return capsys.readouterr().out
+
+    plain, coloured = shown(terminal=False), shown()
+    assert "\033" not in plain
+    assert re.sub(r"\033\[[\d;]*m", "", coloured) == plain          # the same text in the same columns
+    for part, colour in (("film:", "1;35"), ("examples:", "1;35"), ("--film", "1;36"), ("-f", "1;36"), ("FILM", "32"),
+                         ("--no-contact-sheet", "1;36"), ("SCANS", "32"), ("(default: 1)", "2")):
+        assert f"\033[{colour}m{part}\033[0m" in coloured, part
+    assert shown(NO_COLOR="1") == plain and shown(TERM="dumb") == plain
+    assert shown(terminal=False, FORCE_COLOR="1") == coloured
+    assert "\033" not in shown("--version")
+
+
 def test_cli_reads_roll_json_and_writes_outputs(tmp_path):
     folder = tmp_path / "roll"
     _write_roll(folder)

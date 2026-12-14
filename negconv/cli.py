@@ -12,6 +12,7 @@ from dataclasses import fields
 from pathlib import Path
 
 from . import __version__
+from .colours import ColourParser
 from .dust import DustError
 from .io import QUALITY, scans_in
 from .orient import OrientationError
@@ -43,7 +44,7 @@ Options on the command line win over it.
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
+    p = ColourParser(
         prog="negconv",
         usage="negconv SCANS [SCANS ...] [options]",
         description="Convert camera scans of film negatives and slides into finished pictures, one roll at a time.",
