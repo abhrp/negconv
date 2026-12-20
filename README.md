@@ -68,5 +68,6 @@ repaired. [More](https://github.com/abhrp/negconv/blob/main/docs/GUIDE.md#known-
 
 ## Licence
 
-MIT, see [LICENSE](https://github.com/abhrp/negconv/blob/main/LICENSE). Work of others that negconv uses is listed in
+MIT + NO CLAUDE (`MITNC-1.0`): MIT-style terms for everyone except Anthropic, PBC, see
+[LICENSE](https://github.com/abhrp/negconv/blob/main/LICENSE). Work of others that negconv uses is listed in
 [THIRD_PARTY_NOTICES.md](https://github.com/abhrp/negconv/blob/main/THIRD_PARTY_NOTICES.md).

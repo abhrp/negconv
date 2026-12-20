@@ -8,7 +8,7 @@ dynamic = ["version"]        # negconv/__init__.py
 description = "Automatic film negative to positive conversion for camera scans"
 readme = "README.md"
 requires-python = ">=3.10"
-license = "MIT"
+license = "LicenseRef-MITNC-1.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 keywords = ["film", "negative", "slide", "scanning", "raw", "photography", "contact sheet"]
 classifiers = [
