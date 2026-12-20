@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guidance for Claude Code when working in this repository. User-facing docs live in `README.md`.
+Guidance for Claude Code when working in this repository. User-facing docs: `README.md` is the short start page (also shown on PyPI, so it links with full URLs), `docs/GUIDE.md` has all details. Put new details in the guide.
 
 ## What this is
 
@@ -34,6 +34,7 @@ python tools/build_package.py    # wheel + sdist in dist/
 - `negconv/naming.py` — finished pictures are `<film>_<DDMMYYYY>_<NN>.tiff/.jpg` (user's choice). Number and date come from the scan folder, not from the inputs, so one frame converted alone keeps its name. `match_frame` finds frames by scan or picture name. Inside the code, log, `roll.json` and contact sheet, frames are still identified by their scan (`FrameReport.file`); `FrameReport.files` lists what was written. `_refuse_other_roll` stops two rolls with equal names from overwriting each other.
 - `negconv/progress.py` — command-line progress bars. `convert_roll(progress=...)` opens one per pass; the default shows nothing. No per-file output on the command line (user's choice): details go in `negconv_log.json`, and whatever the user should check is summed up in one note per topic after the conversion.
 - `tools/build_package.py` — release build from a clean copy of the repo, with checks on the content. The orientation model (81 MB) is deliberately in neither git nor the package (user's choice, to keep it small): `orient.fetch` downloads it on first use. `dust.onnx` (1 MB) is bundled because it is published nowhere else. Update `THIRD_PARTY_NOTICES.md` when bundled work changes. Version: `tools/next_version.py` sets it on every build from what changed since the last commit that touched `__version__` (nothing = same, breaking interface change or `BREAKING CHANGE` in a commit message = major, else minor; `--bump patch` only when the user asks for it); don't edit it by hand. If a change breaks something that script can't see (file names, output look), say `BREAKING CHANGE` in the commit message.
+- `.github/workflows/package.yml` — on every push to `main`: tests, `build_package.py --dev <run number>`, GitHub release `v<version>`. A version that is already committed becomes a normal release, changes without a new version number a pre-release `X.Y.Z.devN`; an existing release is never replaced. The workflow never commits, so the version is still set by a local build. Only the release job can write, and it runs no project code.
 - `tools/score.py`, `tools/stopwatch.py` — measuring tools for work on the conversion. Score = Delta E of a simulated ColorChecker, `--crosstalk` with invented dye crosstalk that `filmsim.py` lacks; stopwatch = time per stage of one scan, `--save` / `--compare` for pixel equality.
 - `negconv/colours.py` — colours for `--help`, added to argparse's finished plain text so the layout is unaffected. Only in a terminal; respects `NO_COLOR` / `FORCE_COLOR`.
 - `negconv/cli.py` — argparse, `roll.json` handling.
@@ -82,4 +83,4 @@ Each stage is a small, separately testable function on purpose: it maps 1:1 to a
 
 ## Not supported yet
 
-Slide auto-detection (needs `-f`), repair of dark scratches, mirrored-film detection, colour calibration matrices. Roadmap in `README.md`: calibrate → real-scan test set → C++ core (pybind11, Python stays the reference) → GUI → extras.
+Slide auto-detection (needs `-f`), repair of dark scratches, mirrored-film detection, colour calibration matrices. Roadmap in `docs/GUIDE.md`: calibrate → real-scan test set → C++ core (pybind11, Python stays the reference) → GUI → extras.

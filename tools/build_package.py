@@ -1,7 +1,9 @@
-"""Build the publishable package: python tools/build_package.py [--bump major|minor|patch]
+"""Build the publishable package: python tools/build_package.py [--bump major|minor|patch] [--dev N]
 
 First sets the version number from what changed since the last one (see
-next_version.py). --bump overrules that.
+next_version.py). --bump overrules that. --dev N is for GitHub (see
+.github/workflows/package.yml): a version that is not committed yet is built as
+development version N of it, such as 0.5.0.dev7, which pip ranks below 0.5.0.
 
 Builds a wheel and a source archive in dist/ from a clean copy of the repository, so
 stray files never end up in a release, and checks what is inside. The orientation
@@ -63,10 +65,19 @@ def check(path: Path) -> None:
     print(f"  {path}  ({size:.1f} MB, {len(content)} files)")
 
 
+def mark_development(version: str, committed: str, number: int | None) -> str:
+    """`version`, or development version `number` of it if the code does not carry that version yet."""
+    return version if number is None or version == committed else f"{version}.dev{number}"
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Set the version number and build the package in dist/.")
     p.add_argument("--bump", choices=["major", "minor", "patch"], help="next version, instead of judging by the changes")
-    version, why = next_version.decide(ROOT, p.parse_args().bump)
+    p.add_argument("--dev", type=int, metavar="N", help="number for a development version, if the next version is not committed yet")
+    args = p.parse_args()
+    version, why = next_version.decide(ROOT, args.bump)
+    committed = next_version.read_version((ROOT / next_version.VERSION_FILE).read_text())
+    version = mark_development(version, ".".join(map(str, committed)), args.dev)
     print(f"negconv {version}\n  " + "\n  ".join(why))
     next_version.write(ROOT, version)
     with tempfile.TemporaryDirectory() as tmp:

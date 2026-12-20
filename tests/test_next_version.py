@@ -91,3 +91,12 @@ def test_commit_message_or_flag_can_decide(repo):
     assert repo.decide("patch") == ("1.4.1", "since 1.4.0: --bump patch")
     nv.write(repo.root, "3.0.0")                                    # set by hand: never lowered
     assert repo.decide()[0] == "3.0.0"
+
+
+def test_version_that_is_not_committed_is_a_development_version():
+    """GitHub builds every push (.github/workflows/package.yml)."""
+    import build_package as bp
+
+    assert bp.mark_development("1.5.0", "1.4.0", 7) == "1.5.0.dev7"     # the package changed since 1.4.0
+    assert bp.mark_development("1.4.0", "1.4.0", 7) == "1.4.0"          # 1.4.0 itself
+    assert bp.mark_development("1.5.0", "1.4.0", None) == "1.5.0"       # built by hand
