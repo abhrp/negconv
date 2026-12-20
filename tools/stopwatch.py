@@ -8,7 +8,7 @@ Converts one scan in memory and writes no picture. A change that should only
 make things faster must leave every pixel the same; compare with the same scan
 and film. The saved picture takes 100 to 300 MB for a 26 megapixel scan.
 
-Indented stages are part of the one above them. Times are the fastest of
+Indented stages are part of the one above them. A stage can also run inside\nanother one (to_density in print_colour): then both include its time. Times are the fastest of
 several runs, which is the least disturbed by whatever else the computer does.
 For a whole roll, decoding runs in the background on several cores, so a faster
 stage does not save its full time there: also time the real command.
@@ -39,6 +39,9 @@ STAGES = [
     (pl, "channel_alignment", 0),
     (pl, "align", 0),
     (pl, "exposure_stats", 0),
+    (pl, "print_colour", 0),
+    (io, "exact_codes", 0),
+    (io, "look_up", 0),
     (tone, "paper", 0),
     (tone, "s_curve", 1),
     (tone, "encode_srgb", 1),
@@ -48,19 +51,28 @@ STAGES = [
 ]
 
 
+OUTSIDE = "(outermost stages)"   # time in stages not called by another stage, so nothing counts twice
+
+
 @contextmanager
 def timed_stages():
     """While active, every call of a stage adds its time to the dict this gives."""
     spent: dict[str, float] = {}
     originals = [(module, name, getattr(module, name)) for module, name, _ in STAGES if hasattr(module, name)]
+    depth = [0]
 
     def timed(name, function):
         def call(*args, **kwargs):
             start = time.perf_counter()
+            depth[0] += 1
             try:
                 return function(*args, **kwargs)
             finally:
-                spent[name] = spent.get(name, 0.0) + time.perf_counter() - start
+                depth[0] -= 1
+                took = time.perf_counter() - start
+                spent[name] = spent.get(name, 0.0) + took
+                if not depth[0]:
+                    spent[OUTSIDE] = spent.get(OUTSIDE, 0.0) + took
         return call
 
     for module, name, function in originals:
@@ -144,7 +156,7 @@ def main(argv=None) -> None:
     for _, name, level in STAGES:
         if name in spent:
             print(f"{'  ' * (level + 1) + name:24}{spent[name]:8.3f} s{100 * spent[name] / total:5.0f} %")
-    rest = total - sum(spent.get(name, 0.0) for _, name, level in STAGES if level == 0)
+    rest = total - spent.get(OUTSIDE, 0.0)
     print(f"{'  everything else':24}{rest:8.3f} s{100 * rest / total:5.0f} %")
 
     if args.compare:

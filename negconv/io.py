@@ -48,6 +48,55 @@ def scans_in(folder: Path) -> list[Path]:
     return sorted(f for f in folder.iterdir() if f.is_file() and is_supported(f))
 
 
+CODES = 65536   # 16-bit scans: every value a scan can hold is code / 65535
+
+
+def to_codes(img: np.ndarray) -> np.ndarray:
+    """A linear scan (H, W, C) as the nearest 16-bit codes (uint16): below 0 becomes 0, above 1 65535."""
+    import cv2
+
+    # one pass with rounding and limits (NumPy needs four); flattened to one
+    # channel because OpenCV would multiply only the first channel by a plain number
+    flat = np.ascontiguousarray(img, dtype=np.float32).reshape(img.shape[0], -1)
+    return cv2.multiply(flat, 65535.0, dtype=cv2.CV_16U).reshape(img.shape)
+
+
+def exact_codes(img: np.ndarray) -> np.ndarray | None:
+    """The scan as 16-bit codes, if every value is exactly code / 65535 as load_linear makes it; else None.
+
+    True for RAWs and 8- or 16-bit TIFFs. Not for float TIFFs, nor where --dust
+    filled a spot: a fill lies between codes and can be above 1.0, which
+    matters when the film base is brighter than the sensor's limit.
+    """
+    import cv2
+
+    codes = to_codes(img)
+    flat = codes.reshape(codes.shape[0], -1)
+    back = cv2.divide(flat, 65535.0, dtype=cv2.CV_32F)  # if OpenCV rounds differently: None, never wrong
+    differ = cv2.compare(back, np.ascontiguousarray(img, dtype=np.float32).reshape(flat.shape), cv2.CMP_NE)
+    return None if cv2.countNonZero(differ) else codes
+
+
+def all_codes(channels: int = 3) -> np.ndarray:
+    """Every value a 16-bit scan can hold, as linear floats shaped like a picture: (CODES, 1, channels)."""
+    ramp = np.arange(CODES, dtype=np.float32) / 65535.0
+    return np.repeat(ramp[:, None, None], channels, axis=2)
+
+
+def look_up(codes: np.ndarray, table: np.ndarray) -> np.ndarray:
+    """table[code] for every pixel, per channel: codes (H, W, 3) uint16, table (CODES, 1, 3) -> (H, W, 3) float32."""
+    import cv2
+
+    lut = np.ascontiguousarray(table, dtype=np.float32).reshape(1, CODES, -1)
+    try:
+        return cv2.LUT(codes, lut)
+    except cv2.error:   # OpenCV before 5 only looks up 8-bit pictures
+        out = np.empty(codes.shape, dtype=np.float32)
+        for c in range(codes.shape[-1]):
+            out[..., c] = lut[0, :, c][codes[..., c]]
+        return out
+
+
 def _srgb_to_linear(x: np.ndarray) -> np.ndarray:
     return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4).astype(np.float32)
 

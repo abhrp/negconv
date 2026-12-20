@@ -120,9 +120,12 @@ def _alignment_from_points(lo: np.ndarray, hi: np.ndarray, source: str) -> Align
     return Alignment(slope.astype(np.float32), offset.astype(np.float32), source)
 
 
-def channel_alignment(density: np.ndarray, box, tuning: Tuning) -> Alignment:
-    """Per-channel slope/offset that make the frame's black and white points neutral."""
-    lo, hi = neutral_points(an.box_pixels(density, box), tuning.align_frac)
+def channel_alignment(px: np.ndarray, tuning: Tuning) -> Alignment:
+    """Per-channel slope/offset that make the frame's black and white points neutral.
+
+    px: densities (N, 3) of a sample of the picture (an.box_pixels).
+    """
+    lo, hi = neutral_points(px, tuning.align_frac)
     return _alignment_from_points(lo, hi, "frame")
 
 
@@ -186,42 +189,94 @@ def render(
     crop: bool = True,
     roll_exposure: RollExposure | None = None,
     skip_clipped: bool = False,
+    table: bool = True,
 ) -> tuple[np.ndarray, dict]:
     """Linear scan -> display-ready positive (sRGB-encoded floats in [0, 1]).
 
     skip_clipped: leave clipped channels out of a B&W mix. Only right when
     base_rgb is the true film base, not the clip level.
+
+    Colour negatives: steps 1-6 treat every pixel and every channel on its own,
+    so they are worked out once for each of the 65536 values a scan can hold,
+    and the pixels are looked up in that table (about 50x faster). Only the
+    numbers the steps need are measured on the picture itself, on a sample.
+    That is used only where it gives the same pixels as computing every one:
+    when all values of the scan are exact 16-bit codes (io.exact_codes).
+    table=False always computes every pixel: the reference the table must match.
     """
     tuning = tuning or Tuning()
     info: dict = {}
+    colour = rendering.film_class == "color"
 
-    # 1. density above the film base
-    d = an.to_density(img, base_rgb)
-
-    # 2. channel alignment (colour) or channel mix (B&W)
-    if rendering.film_class == "color" and alignment is None:
-        alignment = channel_alignment(d, box, tuning)
-    if rendering.film_class == "bw" and skip_clipped:
-        a = an.mono_density(d, img >= an.CLIP, BW_MIX)[..., None]
+    if colour:
+        # 1. density above the film base, of a sample of the picture
+        px = an.to_density(an.box_pixels(img, box)[None], base_rgb)[0]
+        # 2. channel alignment
+        if alignment is None:
+            alignment = channel_alignment(px, tuning)
+        px = align(px, "color", alignment)
+        info["alignment"] = alignment.source
+        # 3. midtone neutralisation (helps the crossover that pushing causes)
+        shift = None
+        if rendering.neutralize > 0:
+            med = np.median(px, axis=0)
+            shift = (rendering.neutralize * (med - med[1])).astype(np.float32)
+            px = px - shift
     else:
-        a = align(d, rendering.film_class, alignment)
-    info["alignment"] = alignment.source if rendering.film_class == "color" else "mono"
-    del d
-    px = an.box_pixels(a, box)
-
-    # 3. midtone neutralisation (helps the crossover that pushing causes)
-    if rendering.film_class == "color" and rendering.neutralize > 0:
-        med = np.median(px, axis=0)
-        shift = (rendering.neutralize * (med - med[1])).astype(np.float32)
-        a -= shift
-        px = px - shift
+        # 1 + 2. density above the film base, channel mix
+        d = an.to_density(img, base_rgb)
+        if skip_clipped:
+            a = an.mono_density(d, img >= an.CLIP, BW_MIX)[..., None]
+        else:
+            a = align(d, "bw", None)
+        info["alignment"] = "mono"
+        del d
+        px = an.box_pixels(a, box)
 
     # 4 + 5. black point, range, midtones
     lo, rng, g = plan_exposure(exposure_stats(px.mean(axis=1), tuning), roll_exposure,
                                rendering, tuning)
     info["density_range"], info["midtone_gamma"] = rng, g
+
+    # steps 1-6 for every pixel
+    codes = io.exact_codes(img) if colour and table else None
+    if codes is not None:
+        y = io.look_up(codes, print_colour(io.all_codes(), base_rgb, alignment, shift, lo, rng, g, rendering))
+        del codes
+    elif colour:
+        y = print_colour(img, base_rgb, alignment, shift, lo, rng, g, rendering)
+    else:
+        y = print_density(a, lo, rng, g, rendering)
+        del a
+
+    # 7. look
+    return _look(y, rendering, rendering.saturation * tuning.saturation, box, crop), info
+
+
+def print_colour(
+    values: np.ndarray,
+    base_rgb: np.ndarray,
+    alignment: Alignment,
+    shift: np.ndarray | None,
+    lo: float,
+    rng: float,
+    g: float,
+    rendering: Rendering,
+) -> np.ndarray:
+    """Steps 1-6 for colour negatives: linear scan values (H, W, 3) -> sRGB-encoded print.
+
+    Each value is treated on its own, so this runs on pictures and on io.all_codes() alike.
+    """
+    a = align(an.to_density(values, base_rgb), "color", alignment)
+    if shift is not None:
+        a -= shift
+    return print_density(a, lo, rng, g, rendering)
+
+
+def print_density(a: np.ndarray, lo: float, rng: float, g: float, rendering: Rendering) -> np.ndarray:
+    """Steps 4-6: aligned density -> sRGB-encoded print, before the look."""
+    # 4 + 5. normalise, colour bias, midtones
     x = (a - lo) / rng
-    del a
     if rendering.film_class == "color":
         x += rendering.color_bias
     np.clip(x, 0.0, 1.5, out=x)
@@ -233,9 +288,7 @@ def render(
     del x
     if rendering.lift > 0:
         y = rendering.lift + (1.0 - rendering.lift) * y
-
-    # 7. look
-    return _look(y, rendering, rendering.saturation * tuning.saturation, box, crop), info
+    return y
 
 
 def _look(y: np.ndarray, rendering: Rendering, saturation: float, box, crop: bool) -> np.ndarray:

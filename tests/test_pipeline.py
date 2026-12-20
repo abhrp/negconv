@@ -222,6 +222,62 @@ def test_bw_roll_outputs_greyscale(tmp_path):
     assert out.ndim == 2
 
 
+def _colour_scan_as_loaded(tmp_path):
+    """A simulated colour negative, saved as a 16-bit TIFF and read back the way negconv reads scans."""
+    img, _, base, _ = _scan(PHOTOS[1]())
+    fs.write_scan(tmp_path / "scan.tif", img)
+    return io.load_linear(tmp_path / "scan.tif"), base
+
+
+@pytest.mark.parametrize("film, push, roll", [("portra400", 0, False), ("cinestill800t", 2, True)])
+def test_lookup_table_gives_the_same_pixels(tmp_path, film, push, roll):
+    """Colour negatives are converted through a table of all 16-bit values: no pixel may differ."""
+    img, base = _colour_scan_as_loaded(tmp_path)
+    rendering = resolve(find_profile(load_profiles(), film), push=push)
+    if push:
+        assert rendering.neutralize > 0 and rendering.lift > 0      # every step is used
+    box = an.find_frame(img, base).box
+    alignment = pl.Alignment(np.array([1.1, 1, 0.9], np.float32), np.array([0.05, 0, -0.04], np.float32), "roll")
+    kw = dict(alignment=alignment if roll else None, roll_exposure=pl.RollExposure(1.6, 0.4) if roll else None)
+    assert io.exact_codes(img) is not None
+    fast, fast_info = pl.render(img, base, box, rendering, **kw)
+    slow, slow_info = pl.render(img, base, box, rendering, table=False, **kw)
+    assert np.array_equal(fast, slow)
+    assert fast_info == slow_info
+
+
+def test_lookup_table_is_only_used_where_it_is_exact(tmp_path):
+    img, base = _colour_scan_as_loaded(tmp_path)
+    assert io.exact_codes(io.all_codes()) is not None                 # every value a scan can hold
+    assert np.array_equal(io.exact_codes(io.all_codes())[:, 0, 0], np.arange(io.CODES))
+    rendering = resolve(find_profile(load_profiles(), "portra400"))
+    box = an.find_frame(img, base).box
+    # a dust fill between two codes, and one above the sensor's limit (base brighter than the clip)
+    for value, bright_base in ((img[300, 400, 1] + 1e-6, 1.0), (1.08, 1.2)):
+        filled = img.copy()
+        filled[300:303, 400:403] = value
+        assert io.exact_codes(filled) is None
+        b = base * np.float32(bright_base)
+        assert np.array_equal(pl.render(filled, b, box, rendering)[0],
+                              pl.render(filled, b, box, rendering, table=False)[0])
+
+
+def test_lookup_table_works_with_older_opencv(monkeypatch):
+    """OpenCV before 5 can't look up 16-bit pictures."""
+    import cv2
+
+    codes = np.random.default_rng(0).integers(0, io.CODES, (50, 60, 3)).astype(np.uint16)
+    table = np.random.default_rng(1).random((io.CODES, 1, 3)).astype(np.float32)
+    expected = np.stack([table[codes[..., c], 0, c] for c in range(3)], axis=-1)
+    assert np.array_equal(io.look_up(codes, table), expected)
+
+    def old_lut(*args):
+        raise cv2.error("8-bit only")
+
+    monkeypatch.setattr(cv2, "LUT", old_lut)
+    assert np.array_equal(io.look_up(codes, table), expected)
+
+
 def test_contrast_presets_are_ordered_and_keep_brightness():
     """Midtone contrast rises low -> normal -> high, measured at the same mid-grey output."""
     from negconv import tone
